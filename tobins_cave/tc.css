@@ -69,7 +69,6 @@ section{padding:64px 0}
 
 /* trailer */
 .trailer .frame{margin:26px auto 0;max-width:980px;padding:12px;border-radius:20px}
-.trailer video{width:100%;aspect-ratio:16/9;border-radius:10px;background:#000}
 
 /* story */
 .story .wrap{display:grid;grid-template-columns:1fr 1.05fr;gap:40px;align-items:center}
