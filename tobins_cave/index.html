@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tobin's Cave · a cozy mining clicker by cyborgshadow</title>
 <meta name="description" content="Grab a pick, pardner. Tobin's Cave is a cozy digging game where you whack rocks, haul home ore, and spend your gold on bigger, louder, and frankly, unreasonable mining tools. Coming to Steam on January 7, 2027 for $8.88.">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; media-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; upgrade-insecure-requests; require-trusted-types-for 'script'; trusted-types 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; media-src 'self'; frame-src https://www.youtube-nocookie.com; base-uri 'none'; form-action 'none'; object-src 'none'; upgrade-insecure-requests; require-trusted-types-for 'script'; trusted-types 'none'">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <meta name="theme-color" content="#120b07">
 <meta property="og:type" content="website">
@@ -19,7 +19,7 @@
 <link rel="apple-touch-icon" href="img/icon-180.png">
 <link rel="preload" href="img/hero.webp" as="image" media="(min-width:561px)">
 <link rel="preload" href="fonts/lilitaone-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="tc.css?v=20261212a">
+<link rel="stylesheet" href="tc.css?v=20261213a">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -55,10 +55,11 @@
     <span class="kicker">Trailer</span>
     <h2>See it in action</h2>
     <div class="board frame">
-      <video controls preload="metadata" playsinline poster="media/trailer.jpg" width="1920" height="1080">
-        <source src="media/trailer.mp4" type="video/mp4">
-        Your browser can't play this video. <a href="media/trailer.mp4">Download the trailer</a>.
-      </video>
+      <button class="yt" type="button" data-yt="YOUTUBE_ID" aria-label="Play the Tobin's Cave trailer (loads from YouTube)">
+        <img src="media/trailer.jpg" alt="" width="1920" height="1080">
+        <span class="yt-play" aria-hidden="true"></span>
+      </button>
+      <p class="yt-note">The trailer plays from YouTube. Nothing loads from YouTube until you press play.</p>
     </div>
   </div>
 </section>
@@ -185,6 +186,6 @@
   <img id="lbImg" src="img/magma-gold-vein-sm.webp" alt="" width="1920" height="1080">
   <p id="lbCap"></p>
 </dialog>
-<script src="tc.js?v=20261212a"></script>
+<script src="tc.js?v=20261213a"></script>
 </body>
 </html>
