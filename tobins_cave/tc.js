@@ -1,4 +1,4 @@
-// Tobin's Cave page: play gameplay clips only while they are on screen, load the trailer on click, and open screenshots in a viewer.
+// Tobin's Cave page: play gameplay clips only while they are on screen, and open screenshots in a viewer.
 (function () {
   "use strict";
   var still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -20,21 +20,6 @@
     clips.forEach(function (v) { io.observe(v); });
   } else {
     clips.forEach(function (v) { v.controls = true; });
-  }
-
-  // Trailer: show a local poster, and only load YouTube (privacy-enhanced mode) after a click.
-  var yt = document.querySelector("button.yt[data-yt]");
-  if (yt) {
-    yt.addEventListener("click", function () {
-      var f = document.createElement("iframe");
-      f.src = "https://www.youtube-nocookie.com/embed/" + encodeURIComponent(yt.getAttribute("data-yt")) + "?autoplay=1&rel=0&playsinline=1";
-      f.title = "Tobin's Cave trailer";
-      f.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
-      f.allowFullscreen = true;
-      f.referrerPolicy = "strict-origin-when-cross-origin";
-      yt.replaceWith(f);
-      f.focus();
-    }, { once: true });
   }
 
   var lb = document.getElementById("lb");
