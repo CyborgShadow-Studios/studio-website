@@ -1,161 +1,88 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>CyborgShadow Brain · admin</title>
-<meta name="robots" content="noindex, nofollow">
-<meta name="referrer" content="no-referrer">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700;900&family=Yellowtail&family=VT323&family=Silkscreen&family=Rajdhani:wght@500;600;700&display=swap">
-<style>
-/* VOICE work dashboard in Brandon's own 90s CyborgShadow stream voice
-   IDEA a stream overlay control deck: purple title bars, blue speed lines, chrome + neon lettering
-   PICTURE Switt's cyborg laser art in a CRT; tint, speed lines and a status tag show the overall state
-   COLOUR night purple ground, chrome cyan for working, neon pink for needs-you, slime green for done
-   TYPE Orbitron chrome caps + Yellowtail script for the logo, Silkscreen bars, Rajdhani body, VT323 feed
-   LAYOUT banner on top; laptop: pilot+rollups | roster | feed; 720px: two columns, feed below; phone: stacked */
-:root{color-scheme:dark;--bg:#1a0f22;--panel:rgba(22,12,42,.86);--ink:#eafefe;--dim:#a99cc4;--navy:#191563;--royal:#2e3192;--elec:#1472d5;--cyan:#02b1f7;--purple:#632c8a;--violet:#7a33ad;--pink:#f5188a;--red:#ff3355;--green:#7cdcac}
-*{box-sizing:border-box;min-width:0}
-html,body{margin:0}
-body{background:var(--bg);color:var(--ink);font:16px/1.45 Rajdhani,"Segoe UI",system-ui,sans-serif;overflow-x:clip;min-height:100vh}
-.sky{position:fixed;inset:0;z-index:-2;background:url(img/stars.jpg) center top/cover,#1c1316}
-.floor{position:fixed;left:0;right:0;bottom:0;height:38vh;z-index:-1;background:url(img/grid.jpg) center top/cover;-webkit-mask-image:linear-gradient(transparent,#000 45%);mask-image:linear-gradient(transparent,#000 45%);opacity:.85}
-.banner{height:min(25vw,300px);min-height:100px;background:url(img/banner.jpg) center/cover;border-bottom:2px solid #54579f;box-shadow:0 6px 30px rgba(84,87,159,.45)}
-header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 24px;padding:12px max(3vw,16px) 6px;max-width:1500px;margin:0 auto}
-.name{font:20px Silkscreen,monospace;letter-spacing:.3em;color:#eafefe;text-shadow:0 0 10px #f5188a,0 0 2px #f5188a}
-.hud{display:flex;flex-wrap:wrap;gap:10px;align-items:center;font:13px Silkscreen,monospace;color:var(--dim)}
-.hud b{font:22px VT323,monospace;color:var(--cyan);font-weight:400}
-.chip{border:1px solid var(--royal);background:rgba(25,21,99,.6);padding:4px 10px;border-radius:2px;white-space:nowrap}
-.chip.live{border-color:var(--green);color:var(--green)}
-main{display:grid;gap:16px;padding:8px max(3vw,16px) 24px;grid-template-columns:minmax(0,330px) minmax(0,1fr) minmax(0,360px);grid-template-areas:"pilot roster feed" "roll roster feed";grid-template-rows:auto 1fr;align-items:start;max-width:1500px;margin:0 auto}
-.pilot{grid-area:pilot}.roll{grid-area:roll}.roster{grid-area:roster}.feed{grid-area:feed}
-.panel{background:var(--panel);border:2px solid var(--royal);box-shadow:0 0 0 1px #000,0 0 24px rgba(20,114,213,.25);position:relative}
-.bar{display:flex;justify-content:space-between;align-items:center;gap:8px;background:linear-gradient(#7a339d,#632c8a 60%,#4d2170);border-bottom:2px solid var(--royal);padding:6px 12px;font:13px Silkscreen,monospace;letter-spacing:.28em;color:#fff;text-transform:uppercase}
-.bar::before{content:"";position:absolute;left:-2px;right:-2px;top:-8px;height:6px;background:repeating-linear-gradient(90deg,var(--elec) 0 40px,transparent 40px 52px,var(--cyan) 52px 70px,transparent 70px 90px);opacity:.75}
-.bar small{letter-spacing:.05em;font-size:13px;color:#e6cdf5}
-.crt{position:relative;aspect-ratio:1;overflow:hidden;background:#0f2974;border-bottom:2px solid var(--royal)}
-.crt img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 35%}
-.crt::after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(transparent 0 2px,rgba(0,0,0,.18) 2px 4px);pointer-events:none}
-.crt .fx{position:absolute;inset:0 -50% 0 0;pointer-events:none;background:linear-gradient(90deg,transparent 0 30%,rgba(181,220,239,.55) 30% 34%,transparent 34% 62%,rgba(60,193,246,.5) 62% 63%,transparent 63%) 0 18%/100% 3px no-repeat,linear-gradient(90deg,transparent 0 50%,rgba(234,254,254,.5) 50% 58%,transparent 58%) 0 71%/100% 2px no-repeat,linear-gradient(90deg,transparent 0 10%,rgba(60,193,246,.45) 10% 22%,transparent 22%) 0 86%/100% 3px no-repeat;animation:streak 1.1s linear infinite}
-@keyframes streak{from{transform:translateX(0)}to{transform:translateX(-33%)}}
-.crt[data-mood=idle] img{filter:grayscale(.85) brightness(.55)}
-.crt[data-mood=idle] .fx,.crt[data-mood=done] .fx,.crt[data-mood=failed] .fx{display:none}
-.crt[data-mood=blocked] img{filter:hue-rotate(-40deg) saturate(1.3)}
-.crt[data-mood=failed] img{filter:grayscale(.6) sepia(.5) hue-rotate(-30deg) brightness(.75)}
-.tag{position:absolute;left:12px;bottom:12px;display:flex;align-items:center;gap:8px;padding:5px 12px 5px 6px;background:rgba(10,6,24,.85);border:2px solid var(--c);color:var(--c);font:14px Silkscreen,monospace;letter-spacing:.1em;text-transform:uppercase;box-shadow:0 0 16px var(--c)}
-.crt[data-mood=blocked] .tag{animation:blink 1s steps(2) infinite}
-@keyframes blink{50%{opacity:.35}}
-.mood{padding:12px 14px 14px}
-.mood h2{margin:0;font:700 22px/1.1 Orbitron,sans-serif;letter-spacing:.02em}
-.mood p{margin:6px 0 0;color:var(--dim)}
-.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px;background:var(--royal);border-bottom:2px solid var(--royal)}
-.stat{background:#160c2a;padding:10px 10px 8px}
-.stat b{display:block;font:900 clamp(24px,3vw,32px)/1 Orbitron,sans-serif}
-.stat span{font-size:13px;color:var(--dim);font-weight:600}
-.sec{padding:12px 14px}
-.sec h3{margin:0 0 8px;font:600 15px Rajdhani,sans-serif;color:var(--dim)}
-.prow{display:grid;grid-template-columns:minmax(0,7.5em) minmax(0,1fr) auto;gap:8px;align-items:center;margin:6px 0;font-weight:600}
-.prow span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.seg{display:flex;height:14px;background:#0d0820;border:1px solid #3a2a66}
-.seg i{display:block;height:100%}
-.hist{display:flex;align-items:flex-end;gap:2px;height:74px;border-bottom:1px solid var(--royal)}
-.hist i{flex:1;background:linear-gradient(var(--pink),var(--violet));min-height:2px}
-.axis{display:flex;justify-content:space-between;font:13px VT323,monospace;color:var(--dim)}
-.filters{display:flex;flex-wrap:wrap;gap:6px;padding:10px 12px 0}
-.filters button{font:600 14px Rajdhani,sans-serif;color:var(--ink);background:#160c2a;border:1px solid var(--royal);padding:6px 12px;min-height:36px;cursor:pointer}
-.filters button[aria-pressed=true]{background:var(--elec);border-color:var(--cyan)}
-.cards{display:grid;gap:10px;padding:12px}
-.card{border:1px solid #3a2a66;border-left:4px solid var(--c);background:linear-gradient(90deg,color-mix(in srgb,var(--c) 14%,#140a26),#140a26 60%);padding:10px 12px}
-.card.hot{box-shadow:0 0 0 1px var(--pink),0 0 18px rgba(245,24,138,.45)}
-.ctop{display:grid;grid-template-columns:32px minmax(0,1fr) auto;gap:10px;align-items:start}
-.ctop h4{margin:0;font:700 18px/1.15 Rajdhani,sans-serif}
-.meta{display:flex;flex-wrap:wrap;gap:4px 10px;font-size:14px;color:var(--dim);font-weight:600}
-.meta .st{color:var(--c)}
-.when{font:18px VT323,monospace;color:var(--dim);white-space:nowrap}
-.sum{margin:6px 0 8px 42px;color:#d9d0ee}
-.prog{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;margin-left:42px;font:16px VT323,monospace;color:var(--dim)}
-.track{height:8px;background:#0d0820;border:1px solid #3a2a66}
-.track i{display:block;height:100%;background:var(--c);box-shadow:0 0 8px var(--c)}
-.more{margin:8px 0 0 42px;font:600 14px Rajdhani,sans-serif;color:var(--cyan);background:none;border:0;padding:6px 0;cursor:pointer;min-height:32px}
-.steps{margin:4px 0 0 42px;padding:0;list-style:none;font-size:15px}
-.steps li{padding:2px 0 2px 22px;position:relative;color:var(--dim)}
-.steps li::before{content:"○";position:absolute;left:2px;color:#6a5a96}
-.steps li.d{color:#d9d0ee}.steps li.d::before{content:"✓";color:var(--green)}
-.steps li.n{color:var(--ink)}.steps li.n::before{content:"▶";color:var(--c)}
-.log{list-style:none;margin:0;padding:6px 0;max-height:min(78vh,900px);overflow:auto;font:18px/1.2 VT323,monospace}
-.log li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;padding:6px 12px;border-bottom:1px dashed rgba(46,49,146,.6)}
-.log time{color:var(--dim);white-space:nowrap}
-.log .who{color:var(--c);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.log .txt{grid-column:2;color:#e3dcf6}
-.log li.new{animation:flash 1.6s ease-out}
-@keyframes flash{from{background:rgba(2,177,247,.25)}to{background:transparent}}
-.data{margin:0 auto 40px;max-width:1500px;padding:0 max(3vw,16px)}
-.data details{background:var(--panel);border:2px solid var(--royal)}
-.data summary{cursor:pointer;padding:12px 14px;font:13px Silkscreen,monospace;letter-spacing:.2em;background:linear-gradient(#7a339d,#632c8a);text-transform:uppercase}
-.data .in{padding:14px;display:grid;gap:10px}
-.data p{margin:0;max-width:72ch;color:#d9d0ee}
-textarea{width:100%;min-height:150px;font:15px/1.35 VT323,monospace;background:#0d0820;color:var(--ink);border:1px solid var(--royal);padding:10px}
-.btns{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.btns button,.btns label{font:700 15px Rajdhani,sans-serif;color:#fff;background:var(--elec);border:1px solid var(--cyan);padding:8px 14px;min-height:44px;cursor:pointer;display:inline-flex;align-items:center}
-.btns .ghost{background:transparent}
-#msg{font:17px VT323,monospace;color:var(--green)}
-#msg.err{color:var(--pink)}
-:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
-.note{font-size:14px;color:var(--dim);padding:0 14px 12px}
-@media(max-width:1100px){main{grid-template-columns:minmax(0,320px) minmax(0,1fr);grid-template-areas:"pilot roster" "roll roster" "feed feed";grid-template-rows:auto 1fr auto}.log{max-height:420px}}
-@media(max-width:680px){main{grid-template-columns:minmax(0,1fr);grid-template-areas:"pilot" "roster" "feed" "roll";grid-template-rows:none}.crt{aspect-ratio:4/3}.sum,.prog,.more,.steps{margin-left:0}}
-@media(prefers-reduced-motion:reduce){.crt .fx,.crt .tag,.log li.new{animation:none}}
-a.chip.out{color:var(--dim);text-decoration:none}
-a.chip.out:hover{color:var(--pink)}
-</style>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CyborgShadow Studios — Director's Portal</title>
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="referrer" content="no-referrer" />
+  <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-<div class="sky"></div><div class="floor"></div>
-<div class="banner" role="img" aria-label="CYBORG Shadow logo over a synthwave grid"></div>
-<header>
-  <div class="name">Agent brain</div>
-  <div class="hud"><span class="chip" id="src">Sample data</span><span>Updated <b id="upd">now</b></span><span><b id="clock">--:--</b></span><a class="chip out" href="logout">Sign out</a></div>
-</header>
-<main>
-  <section class="panel pilot" aria-label="Mascot and overall state">
-    <div class="bar">Pilot <small id="moodtag">working</small></div>
-    <div class="crt" id="crt"></div>
-    <div class="mood"><h2 id="moodh">Booting up</h2><p id="moodp"></p></div>
-  </section>
-  <section class="panel roll" aria-label="Rollups">
-    <div class="bar">Rollups <small>last 6h</small></div>
-    <div class="stats" id="stats"></div>
-    <div class="sec"><h3>By project</h3><div id="projs"></div></div>
-    <div class="sec"><h3 id="hh">Activity per 15 minutes</h3><div class="hist" id="hist"></div><div class="axis"><span>6h ago</span><span>3h</span><span>now</span></div></div>
-  </section>
-  <section class="panel roster" aria-label="Agents">
-    <div class="bar">Agents <small id="rcount"></small></div>
-    <div class="filters" id="filters"></div>
-    <div class="cards" id="cards"></div>
-  </section>
-  <section class="panel feed" aria-label="Activity feed">
-    <div class="bar">Activity <small id="fcount"></small></div>
-    <ol class="log" id="log"></ol>
-  </section>
-</main>
-<p class="note data" id="samplenote">Showing sample data because the live feed could not be read yet.</p>
-<div class="data">
-  <details id="dd">
-    <summary>Data source</summary>
-    <div class="in">
-      <p>The page reads one JSON snapshot: <code>agents</code> (id, title, project, state, summary, steps, startedAt, lastAt) and <code>events</code> (at, agent, kind, text). States: working, blocked, review, done, idle, failed. Every 30 seconds it asks <code>/admin/api/state</code>, which only answers when you are signed in with your GitHub account. That endpoint reads the private <code>brain-data</code> repo: <code>state.json</code> plus one <code>projects/&lt;name&gt;.json</code> per project, which Claude in each project keeps up to date. You can also paste or drop a snapshot here to preview it.</p>
-      <textarea id="paste" spellcheck="false" aria-label="Snapshot JSON"></textarea>
-      <div class="btns">
-        <button id="load" type="button">Load pasted JSON</button>
-        <label class="ghost" for="file">Open file<input id="file" type="file" accept=".json,application/json" hidden></label>
-        <button id="copy" type="button" class="ghost">Copy current snapshot</button>
-        <button id="reset" type="button" class="ghost">Back to sample</button>
-        <span id="msg" role="status"></span>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div>
+        <div class="brand">
+          <div class="lantern-badge" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M9 4h6M10 4v2h4V4M7 9a5 5 0 0 1 10 0v7a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V9z"/>
+              <path d="M12 10v4M10 18v2M14 18v2"/>
+            </svg>
+          </div>
+          <div>
+            <div class="brand-title">cyborgshadow</div>
+            <div class="brand-sub">Director's Portal</div>
+          </div>
+        </div>
+
+        <nav class="nav-list" aria-label="Director Navigation">
+          <a href="#overview" class="nav-link active" data-tab="overview">
+            <span class="nav-dot"></span>Overview &amp; Readiness
+          </a>
+          <a href="#canon" class="nav-link" data-tab="canon">
+            <span class="nav-dot"></span>Canon &amp; Series
+          </a>
+          <a href="#kanban" class="nav-link" data-tab="kanban">
+            <span class="nav-dot"></span>Kanban Board
+          </a>
+          <a href="#socials" class="nav-link" data-tab="socials">
+            <span class="nav-dot"></span>Socials Queue
+          </a>
+          <a href="#analytics" class="nav-link" data-tab="analytics">
+            <span class="nav-dot"></span>Analytics &amp; Inbox
+          </a>
+          <a href="#marketing" class="nav-link" data-tab="marketing">
+            <span class="nav-dot"></span>Marketing &amp; Plans
+          </a>
+        </nav>
       </div>
-    </div>
-  </details>
-</div>
-<script src="brain.js"></script>
+
+      <div class="sidebar-footer">
+        <div class="runtime-pill" id="sync-status-pill">
+          <span class="pulse-dot"></span>
+          <span id="sync-status-text">Connecting…</span>
+        </div>
+        <div class="director-note" id="snapshot-meta">Cloud Read-Only · GitHub Auth</div>
+        <div class="sidebar-actions">
+          <a class="btn btn-sm btn-ghost" href="logout">Sign out</a>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar">
+        <div>
+          <h1 id="page-title">Overview &amp; Launch Readiness</h1>
+          <p id="page-subtitle" class="muted">Milestone countdowns, per-game 6-pillar scorecards, and live agent feed.</p>
+        </div>
+        <div class="topbar-actions">
+          <span class="pill pill-muted mono" id="last-poll-label">Syncing…</span>
+          <button id="refresh-btn" class="btn btn-ghost" type="button">↻ Refresh</button>
+        </div>
+      </header>
+
+      <div id="sync-banner" class="sync-banner hidden" role="status"></div>
+
+      <section id="tab-overview" class="tab-panel active"></section>
+      <section id="tab-canon" class="tab-panel"></section>
+      <section id="tab-kanban" class="tab-panel"></section>
+      <section id="tab-socials" class="tab-panel"></section>
+      <section id="tab-analytics" class="tab-panel"></section>
+      <section id="tab-marketing" class="tab-panel"></section>
+    </main>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  <script src="app.js"></script>
 </body>
 </html>

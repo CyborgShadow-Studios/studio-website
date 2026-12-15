@@ -174,8 +174,14 @@ async function finishLogin(env, request, url) {
   return redirect("/admin/", [clearState, cookie(SESSION_COOKIE, await makeSession(env, user.id), SESSION_DAYS * 86400)]);
 }
 
-// ---- brain data: state.json + projects/*.json from a private GitHub repo ----
+// ---- brain data: state.json, projects/*.json, and director.json from a private GitHub repo ----
 let dataCache = { at: 0, body: null };
+let directorCache = { at: 0, body: null };
+
+export function resetDataCache() {
+  dataCache = { at: 0, body: null };
+  directorCache = { at: 0, body: null };
+}
 
 async function gh(env, path, raw) {
   const res = await fetch(`https://api.github.com/repos/${env.DATA_REPO}/contents/${path}`, {
@@ -191,17 +197,50 @@ async function gh(env, path, raw) {
   return raw ? res.text() : res.json();
 }
 
+const parseJsonSafe = (t) => {
+  try {
+    return JSON.parse(t);
+  } catch {
+    return null;
+  }
+};
+
 export async function loadBrain(env, now = Date.now()) {
   if (dataCache.body && now - dataCache.at < DATA_CACHE_MS) return dataCache.body;
   if (!env.DATA_REPO || !env.DATA_TOKEN) return JSON.stringify({ base: null, projects: [], note: "DATA_REPO or DATA_TOKEN is not set" });
-  const parse = (t) => { try { return JSON.parse(t); } catch { return null; } };
   const [baseText, listing] = await Promise.all([gh(env, "state.json", true), gh(env, "projects", false)]);
   const files = Array.isArray(listing) ? listing.filter((f) => f.type === "file" && f.name.endsWith(".json")).slice(0, 50) : [];
   const projects = (await Promise.all(files.map((f) => gh(env, `projects/${encodeURIComponent(f.name)}`, true))))
-    .map(parse)
+    .map(parseJsonSafe)
     .filter((d) => d && Array.isArray(d.agents));
-  const body = JSON.stringify({ base: baseText ? parse(baseText) : null, projects });
+  const body = JSON.stringify({ base: baseText ? parseJsonSafe(baseText) : null, projects });
   dataCache = { at: now, body };
+  return body;
+}
+
+export async function loadDirector(env, now = Date.now()) {
+  if (directorCache.body && now - directorCache.at < DATA_CACHE_MS) return directorCache.body;
+  if (!env.DATA_REPO || !env.DATA_TOKEN) {
+    return JSON.stringify({
+      director: null,
+      directorSynced: false,
+      base: null,
+      projects: [],
+      note: "DATA_REPO or DATA_TOKEN is not set",
+    });
+  }
+  const [brainBody, directorText] = await Promise.all([loadBrain(env, now), gh(env, "director.json", true)]);
+  const brain = parseJsonSafe(brainBody) || { base: null, projects: [] };
+  const parsedDirector = directorText ? parseJsonSafe(directorText) : null;
+  const director = parsedDirector && typeof parsedDirector === "object" && !Array.isArray(parsedDirector) ? parsedDirector : null;
+  const body = JSON.stringify({
+    director,
+    directorSynced: Boolean(director),
+    base: brain.base ?? null,
+    projects: Array.isArray(brain.projects) ? brain.projects : [],
+    ...(director ? {} : { note: "director.json has not been synced to CyborgShadow/brain-data yet" }),
+  });
+  directorCache = { at: now, body };
   return body;
 }
 
@@ -228,6 +267,13 @@ export default {
     if (path === "/admin/api/state") {
       try {
         return secure(new Response(await loadBrain(env), { headers: { "Content-Type": "application/json" } }));
+      } catch (e) {
+        return secure(Response.json({ error: String(e.message || e) }, { status: 502 }));
+      }
+    }
+    if (path === "/admin/api/director") {
+      try {
+        return secure(new Response(await loadDirector(env), { headers: { "Content-Type": "application/json" } }));
       } catch (e) {
         return secure(Response.json({ error: String(e.message || e) }, { status: 502 }));
       }

@@ -1,0 +1,1263 @@
+(() => {
+  const DEFAULT_MILESTONES = [
+    {
+      id: "coming-soon-lock",
+      label: "Steam Coming Soon Page Lock",
+      target_utc: "2026-12-24T18:00:00Z",
+      display_date: "Dec 24, 2026",
+      detail: "Store capsules, tags, zero endgame spoilers verified",
+    },
+    {
+      id: "steam-launch",
+      label: "Tobin's Cave Steam Launch ($8.88)",
+      target_utc: "2027-01-07T18:00:00Z",
+      display_date: "Jan 7, 2027 · 1:00 PM ET",
+      detail: "App 5863210 full release + Demo 5872470 save carryover",
+    },
+  ];
+
+  const AGENT_STATES = {
+    blocked: { label: "Needs you", color: "#ef5b5b", pill: "pill-red" },
+    working: { label: "Working", color: "#58a6ff", pill: "pill-blue" },
+    review: { label: "In review", color: "#b694ff", pill: "pill-violet" },
+    failed: { label: "Failed", color: "#ef5b5b", pill: "pill-red" },
+    idle: { label: "Idle", color: "#98a2b8", pill: "pill-muted" },
+    done: { label: "Done", color: "#38c976", pill: "pill-green" },
+  };
+  const AGENT_ORDER = ["blocked", "working", "review", "failed", "idle", "done"];
+  const AGENT_ALIAS = {
+    review_ready: "review",
+    stopped: "idle",
+    active: "working",
+    running: "working",
+    completed: "done",
+    complete: "done",
+    error: "failed",
+    waiting: "blocked",
+  };
+
+  const TAB_META = {
+    overview: [
+      "Overview & Launch Readiness",
+      "Dec 24 & Jan 7 countdowns, per-game 6-pillar scorecards, and live state.json agent feed.",
+    ],
+    canon: [
+      "Canon & Series",
+      "Canonical objects, characters, 6-game series arc with spoiler veil, and locked never-say words.",
+    ],
+    kanban: [
+      "Kanban Board",
+      "Cross-game tasks, Brandon review gates, QA passes, and release milestones.",
+    ],
+    socials: [
+      "Socials Queue",
+      "Read and preview all 30 days of devlogs & short social posts plus posting logs.",
+    ],
+    analytics: [
+      "Analytics & Engagement Inbox",
+      "Live 8-platform metrics, post performance, and unreplied community comments with direct thread links.",
+    ],
+    marketing: [
+      "Marketing & Plans",
+      "Launch checklist, studio guardrails, Patreon drafts, and 30-day devlog calendar.",
+    ],
+  };
+
+  const state = {
+    tab: "overview",
+    directorSynced: false,
+    directorNote: "",
+    director: null,
+    brain: { agents: [], events: [], generatedAt: Date.now() },
+    lastFetchedAt: null,
+    agentProjectFilter: "all",
+    openAgents: new Set(),
+    spoilerRevealed: false,
+    canonSubtab: "objects",
+    canonSearch: "",
+    canonStatusFilter: "ALL",
+    kanbanGameFilter: "All",
+    kanbanDiscFilter: "All",
+    socialsFilter: "all",
+    socialsSearch: "",
+    expandAllDevlogs: false,
+    engagementFilter: "unreplied",
+    analyticsSort: { key: "engagement_score", dir: -1 },
+    selectedPatreonIdx: 0,
+    marketingPreviewId: null,
+  };
+
+  const $ = (sel) => document.querySelector(sel);
+
+  function esc(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function toMs(val) {
+    const n = typeof val === "number" ? val : Date.parse(val);
+    return Number.isFinite(n) ? n : Date.now();
+  }
+
+  function ago(ms) {
+    const s = Math.max(0, (Date.now() - ms) / 1000);
+    if (s < 45) return "just now";
+    const m = s / 60;
+    if (m < 60) return `${Math.round(m)}m ago`;
+    const h = m / 60;
+    if (h < 24) return `${Math.round(h)}h ago`;
+    return `${Math.round(h / 24)}d ago`;
+  }
+
+  function hhmm(ms) {
+    return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  }
+
+  function fmtMetric(val, suffix = "") {
+    if (val === null || val === undefined) return "—";
+    return `${Number(val).toLocaleString()}${suffix}`;
+  }
+
+  function statusPillClass(status) {
+    const s = String(status || "").toLowerCase();
+    if (s === "green" || s === "same" || s === "approved" || s === "locked canon" || s.includes("live") || s.includes("posted")) {
+      return "pill-green";
+    }
+    if (s === "approved_ready_to_post" || s === "queued" || s.includes("dry-run") || s.includes("browser") || s === "concept ready") {
+      return "pill-blue";
+    }
+    if (s === "amber" || s.includes("progress") || s === "candidate" || s === "check" || s === "pending_review" || s === "scheduled" || s.includes("awaiting")) {
+      return "pill-amber";
+    }
+    if (s === "red" || s === "different" || s === "none" || s.includes("needs")) {
+      return "pill-red";
+    }
+    return "pill-muted";
+  }
+
+  function formatStatusLabel(status) {
+    if (status === "pending_review") return "Pending Review";
+    if (status === "approved_ready_to_post") return "Approved — Queued";
+    return status || "Pending";
+  }
+
+  function charCountMeta(len) {
+    if (len > 300) return { cls: "pill-red", label: `${len} chars (over 300)` };
+    if (len > 280) return { cls: "pill-amber", label: `${len} / 300 chars` };
+    return { cls: "pill-green", label: `${len} chars` };
+  }
+
+  function formatDevlogHtml(rawText) {
+    const text = String(rawText || "").trim();
+    if (!text) return `<p class="muted small" style="margin:0;">No full devlog body recorded.</p>`;
+    const renderInline = (chunk) => {
+      let safe = esc(chunk);
+      safe = safe.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      safe = safe.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+      return safe.replace(/\n/g, "<br/>");
+    };
+    return text
+      .split(/\n\s*\n/)
+      .map((para) => `<p class="devlog-para">${renderInline(para.trim())}</p>`)
+      .join("");
+  }
+
+  function toast(msg) {
+    const box = $("#toast-container");
+    if (!box) return;
+    const el = document.createElement("div");
+    el.className = "toast";
+    el.textContent = msg;
+    box.appendChild(el);
+    setTimeout(() => el.remove(), 4000);
+  }
+
+  function formatCountdown(targetIso) {
+    const diff = new Date(targetIso).getTime() - Date.now();
+    if (!Number.isFinite(diff)) return "--";
+    if (diff <= 0) return "MILESTONE REACHED";
+    const d = Math.floor(diff / 86400000);
+    const h = Math.floor((diff % 86400000) / 3600000);
+    const m = Math.floor((diff % 3600000) / 60000);
+    const s = Math.floor((diff % 60000) / 1000);
+    return `${d}d ${String(h).padStart(2, "0")}h ${String(m).padStart(2, "0")}m ${String(s).padStart(2, "0")}s`;
+  }
+
+  function normalizeBrain(base, projects) {
+    const baseObj = base && Array.isArray(base.agents) ? base : { generatedAt: Date.now(), agents: [], events: [] };
+    const docs = Array.isArray(projects) ? projects.filter((d) => d && Array.isArray(d.agents)) : [];
+    const key = (v) => String(v || "").trim().toLowerCase();
+    const projectNames = new Set(docs.map((d) => key(d.project)));
+
+    const keep = (baseObj.agents || []).filter((a) => !projectNames.has(key(a.project)));
+    const keepIds = new Set(keep.map((a) => String(a.id)));
+    const rawAgents = [...keep];
+    const rawEvents = (baseObj.events || []).filter((e) => keepIds.has(String(e.agent)));
+    let genAt = toMs(baseObj.generatedAt);
+
+    for (const d of docs) {
+      const pr = String(d.project || "Unnamed project");
+      for (const a of d.agents) rawAgents.push({ ...a, project: a.project || pr });
+      for (const e of d.events || []) rawEvents.push(e);
+      genAt = Math.max(genAt, toMs(d.generatedAt));
+    }
+
+    const agents = rawAgents.map((a, idx) => {
+      let s = String(a.state || "idle").toLowerCase();
+      s = AGENT_ALIAS[s] || s;
+      if (!AGENT_STATES[s]) s = "idle";
+      const steps = Array.isArray(a.steps)
+        ? a.steps.map((x) => (typeof x === "string" ? { t: x, done: false } : { t: String(x.t ?? x.text ?? ""), done: !!x.done }))
+        : [];
+      return {
+        id: String(a.id ?? `a-${idx}`),
+        title: String(a.title ?? "Untitled agent"),
+        project: String(a.project ?? "Studio"),
+        state: s,
+        summary: String(a.summary ?? ""),
+        steps,
+        startedAt: toMs(a.startedAt ?? a.lastAt),
+        lastAt: toMs(a.lastAt ?? a.startedAt),
+      };
+    });
+
+    const ids = new Set(agents.map((a) => a.id));
+    const events = rawEvents
+      .map((e) => ({
+        at: toMs(e.at),
+        agent: String(e.agent ?? ""),
+        kind: String(e.kind ?? "step"),
+        text: String(e.text ?? ""),
+      }))
+      .filter((e) => ids.has(e.agent))
+      .sort((a, b) => b.at - a.at);
+
+    return { generatedAt: genAt, agents, events };
+  }
+
+  function renderSyncChrome() {
+    const pill = $("#sync-status-pill");
+    const statusText = $("#sync-status-text");
+    const meta = $("#snapshot-meta");
+    const banner = $("#sync-banner");
+    const pollLabel = $("#last-poll-label");
+
+    if (state.directorSynced) {
+      pill.classList.remove("warn");
+      statusText.textContent = "Live · brain-data synced";
+      const gen = state.director?.generated_at ? new Date(state.director.generated_at).toLocaleString() : "synced";
+      meta.textContent = `Snapshot: ${gen}`;
+      banner.classList.add("hidden");
+      banner.textContent = "";
+    } else {
+      pill.classList.add("warn");
+      statusText.textContent = "Awaiting director.json";
+      meta.textContent = "brain-data/director.json not synced yet";
+      banner.classList.remove("hidden");
+      banner.innerHTML = `<strong>Director snapshot not synced yet:</strong> <code>director.json</code> was not found in <code>CyborgShadow/brain-data</code>. Live <code>state.json</code> agent feeds still appear below. Run <code>Studio/director-portal/scripts/export_admin_snapshot.py</code> locally and push <code>director_snapshot.json</code> as <code>director.json</code> to <code>CyborgShadow/brain-data</code>.`;
+    }
+
+    if (state.lastFetchedAt) {
+      pollLabel.textContent = `Polled ${hhmm(state.lastFetchedAt)}`;
+    }
+  }
+
+  function renderAwaitingBox(sectionTitle) {
+    return `
+      <div class="card">
+        <h3 style="margin:0 0 6px;font-size:16px;">${esc(sectionTitle)} — Awaiting Sync</h3>
+        <p class="muted small" style="margin:0;">
+          Once <code>director.json</code> is pushed to <code>CyborgShadow/brain-data</code>, this view populates automatically on the next 30-second refresh.
+        </p>
+      </div>
+    `;
+  }
+
+  // ---------- TAB 1: OVERVIEW & LAUNCH READINESS ----------
+  function renderOverview() {
+    const container = $("#tab-overview");
+    if (!container) return;
+
+    const overview = state.director?.overview || {};
+    const milestones = Array.isArray(overview.milestones) && overview.milestones.length > 0 ? overview.milestones : DEFAULT_MILESTONES;
+    const games = Array.isArray(overview.games) ? overview.games : [];
+
+    const milestonesHtml = milestones.map((m) => `
+      <div class="countdown-card">
+        <div>
+          <span class="pill pill-amber">${esc(m.display_date)}</span>
+          <h3 style="margin:8px 0 4px;font-size:17px;">${esc(m.label)}</h3>
+          <div class="muted small">${esc(m.detail)}</div>
+        </div>
+        <div class="countdown-clock" data-countdown="${esc(m.target_utc)}">${formatCountdown(m.target_utc)}</div>
+      </div>
+    `).join("");
+
+    const gamesHtml = games.length > 0
+      ? `<div class="scorecard-grid">${games.map((g) => {
+          const git = g.git || {};
+          const pillarsHtml = Object.entries(g.pillars || {}).map(([name, info]) => `
+            <div class="pillar-row">
+              <div>
+                <div style="font-weight:600;font-size:13px;">${esc(name)}</div>
+                <div class="muted small">${esc(info.note)}</div>
+              </div>
+              <span class="pill ${statusPillClass(info.status)}">${esc(info.status)}</span>
+            </div>
+          `).join("");
+
+          return `
+            <div class="card card-hover">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:8px;">
+                <div>
+                  <h3 style="margin:0 0 3px;font-size:17px;">${esc(g.title)}</h3>
+                  <div class="muted small">${esc(g.subtitle)}</div>
+                </div>
+                <span class="pill pill-blue">${esc(g.price)} · ${esc(g.target_date)}</span>
+              </div>
+              <div class="git-strip">
+                <div>
+                  <span class="muted">Branch:</span>
+                  <span class="mono" style="color:var(--amber);font-weight:700;">${esc(git.branch || "unknown")}</span>
+                  ${git.dirty_files > 0 ? `<span class="pill pill-amber" style="margin-left:6px;">${git.dirty_files} dirty</span>` : `<span class="pill pill-green" style="margin-left:6px;">clean</span>`}
+                </div>
+                <div class="muted mono small" style="margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(git.subject || "")}">
+                  ${esc(git.commit || "")} · ${esc(git.subject || "No commit read")} (${esc(git.when || "-")})
+                </div>
+                ${git.daycycle_v2_tip ? `<div class="small muted mono" style="margin-top:3px;">daycycle-v2: ${esc(git.daycycle_v2_tip)}</div>` : ""}
+              </div>
+              <div style="margin-top:12px;">${pillarsHtml}</div>
+            </div>
+          `;
+        }).join("")}</div>`
+      : renderAwaitingBox("Per-Game 6-Pillar Scorecards");
+
+    // Live state.json + projects/*.json Agent Feed
+    const { agents, events } = state.brain;
+    const countState = (s) => agents.filter((a) => a.state === s).length;
+    const projects = [...new Set(agents.map((a) => a.project))];
+    const filteredAgents = agents
+      .filter((a) => state.agentProjectFilter === "all" || a.project === state.agentProjectFilter)
+      .sort((a, b) => AGENT_ORDER.indexOf(a.state) - AGENT_ORDER.indexOf(b.state) || b.lastAt - a.lastAt);
+    const byId = Object.fromEntries(agents.map((a) => [a.id, a]));
+    const filteredEvents = events
+      .filter((e) => state.agentProjectFilter === "all" || byId[e.agent]?.project === state.agentProjectFilter)
+      .slice(0, 60);
+
+    const agentSummaryHtml = [
+      ["blocked", "Needs You"],
+      ["working", "Working"],
+      ["review", "In Review"],
+      ["failed", "Failed"],
+      ["done", "Done"],
+      ["idle", "Idle"],
+    ]
+      .map(([k, lbl]) => `<span class="pill ${AGENT_STATES[k].pill}">${countState(k)} ${lbl}</span>`)
+      .join(" ");
+
+    const projectFilterHtml = ["all", ...projects]
+      .map((p) => `<button type="button" class="btn btn-sm ${state.agentProjectFilter === p ? "btn-primary" : ""}" data-agent-proj="${esc(p)}">${p === "all" ? "All Projects" : esc(p)}</button>`)
+      .join("");
+
+    const agentCardsHtml = filteredAgents.length > 0
+      ? filteredAgents.map((a) => {
+          const st = AGENT_STATES[a.state];
+          const doneSteps = a.steps.filter((x) => x.done).length;
+          const totSteps = a.steps.length;
+          const nextIdx = a.steps.findIndex((x) => !x.done);
+          const isOpen = state.openAgents.has(a.id);
+          return `
+            <div class="agent-card ${a.state === "blocked" ? "hot" : ""}" style="--agent-accent:${st.color}">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                <div>
+                  <div style="font-weight:700;font-size:14px;">${esc(a.title)}</div>
+                  <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:4px;">
+                    <span class="pill ${st.pill}">${esc(st.label)}</span>
+                    <span class="muted small">${esc(a.project)}</span>
+                  </div>
+                </div>
+                <span class="muted mono small">${esc(ago(a.lastAt))}</span>
+              </div>
+              ${a.summary ? `<p class="muted small" style="margin:8px 0 6px;">${esc(a.summary)}</p>` : ""}
+              ${totSteps > 0 ? `
+                <div style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+                  <div class="progress-track"><div class="progress-fill" style="width:${Math.round((doneSteps / totSteps) * 100)}%"></div></div>
+                  <span class="mono small muted">${doneSteps}/${totSteps}</span>
+                  <button type="button" class="btn btn-sm btn-ghost toggle-agent-steps" data-agent-id="${esc(a.id)}">${isOpen ? "Hide" : "Steps"}</button>
+                </div>
+                ${isOpen ? `
+                  <ul class="agent-steps">
+                    ${a.steps.map((x, idx) => `<li class="${x.done ? "done" : idx === nextIdx && a.state !== "done" ? "next" : ""}">${x.done ? "✓" : idx === nextIdx && a.state !== "done" ? "▶" : "○"} ${esc(x.t)}</li>`).join("")}
+                  </ul>
+                ` : ""}
+              ` : ""}
+            </div>
+          `;
+        }).join("")
+      : `<div class="muted small">No live agents reported in <code>state.json</code> or <code>projects/*.json</code> yet.</div>`;
+
+    const eventsHtml = filteredEvents.length > 0
+      ? `<ul class="event-log">${filteredEvents.map((e) => `
+          <li>
+            <span class="mono muted">${esc(hhmm(e.at))}</span>
+            <div>
+              <span style="color:var(--amber);font-weight:600;">${esc(byId[e.agent]?.title || e.agent)}</span>
+              <span class="muted"> · ${esc(e.text)}</span>
+            </div>
+          </li>
+        `).join("")}</ul>`
+      : `<div class="muted small">No recent events logged.</div>`;
+
+    container.innerHTML = `
+      <div class="grid-2">${milestonesHtml}</div>
+
+      <div class="section-header">
+        <h2>Active Games — 6-Pillar Readiness Scorecards</h2>
+      </div>
+      ${gamesHtml}
+
+      <div class="section-header">
+        <h2>Live Agent Brain Feed (state.json &amp; projects/*.json)</h2>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">${agentSummaryHtml}</div>
+      </div>
+
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;">${projectFilterHtml}</div>
+
+      <div class="agent-feed-layout">
+        <div class="card">
+          <h3 style="margin:0 0 12px;font-size:15px;">Active &amp; Recent Threads (${filteredAgents.length})</h3>
+          ${agentCardsHtml}
+        </div>
+        <div class="card">
+          <h3 style="margin:0 0 12px;font-size:15px;">Activity Stream (${filteredEvents.length})</h3>
+          ${eventsHtml}
+        </div>
+      </div>
+    `;
+
+    container.querySelectorAll("[data-agent-proj]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.agentProjectFilter = btn.getAttribute("data-agent-proj") || "all";
+        renderOverview();
+      });
+    });
+
+    container.querySelectorAll(".toggle-agent-steps").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-agent-id");
+        if (state.openAgents.has(id)) state.openAgents.delete(id);
+        else state.openAgents.add(id);
+        renderOverview();
+      });
+    });
+  }
+
+  // ---------- TAB 2: CANON & SERIES ----------
+  function renderCanon() {
+    const container = $("#tab-canon");
+    if (!container) return;
+
+    if (!state.director?.canon) {
+      container.innerHTML = renderAwaitingBox("Canon & Series");
+      return;
+    }
+
+    const canon = state.director.canon;
+    const objCanon = canon.objects_canon || { objects: [], characters: [], counts: {} };
+    const narrative = canon.narrative || {
+      story_sections: [],
+      bible_sections: [],
+      locked_never_say_words: [],
+      locked_marketing_visuals: [],
+    };
+    const activeGames = state.director.overview?.games || [];
+    const futureGames = state.director.overview?.roadmap_future || [];
+
+    const subtabs = `
+      <div class="subtabs">
+        <button type="button" class="subtab-btn ${state.canonSubtab === "objects" ? "active" : ""}" data-sub="objects">
+          Canon Objects &amp; Characters (${objCanon.objects.length + objCanon.characters.length})
+        </button>
+        <button type="button" class="subtab-btn ${state.canonSubtab === "arc" ? "active" : ""}" data-sub="arc">
+          6-Game Series Arc &amp; Spoiler Veil
+        </button>
+        <button type="button" class="subtab-btn ${state.canonSubtab === "bible" ? "active" : ""}" data-sub="bible">
+          Story &amp; Series Bible
+        </button>
+      </div>
+    `;
+
+    let bodyHtml = "";
+    if (state.canonSubtab === "objects") {
+      const c = objCanon.counts || {};
+      bodyHtml = `
+        <div class="grid-4" style="margin-bottom:14px;">
+          <div class="card"><div class="muted small">Canon Objects</div><div style="font-size:24px;font-weight:700;">${c.total_objects ?? objCanon.objects.length}</div></div>
+          <div class="card"><div class="muted small">Characters &amp; Creatures</div><div style="font-size:24px;font-weight:700;">${c.total_characters ?? objCanon.characters.length}</div></div>
+          <div class="card"><div class="muted small">Locked Canon / Approved</div><div style="font-size:24px;font-weight:700;color:var(--green);">${c.locked_canon ?? 0}</div></div>
+          <div class="card"><div class="muted small">In Progress / Check</div><div style="font-size:24px;font-weight:700;color:var(--amber);">${(c.in_progress ?? 0) + (c.check ?? 0)}</div></div>
+        </div>
+
+        <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+          <input id="canon-search" type="search" placeholder="Search objects, characters, or notes…" value="${esc(state.canonSearch)}" style="min-width:260px;" />
+          <select id="canon-status-filter">
+            ${["ALL", "SAME", "IN PROGRESS", "CHECK", "LOCKED CANON", "APPROVED", "CANDIDATE", "CONCEPT READY", "NONE"]
+              .map((opt) => `<option value="${esc(opt)}" ${state.canonStatusFilter === opt ? "selected" : ""}>${opt === "ALL" ? "All Statuses" : esc(opt)}</option>`)
+              .join("")}
+          </select>
+        </div>
+        <div id="canon-cards-root"></div>
+      `;
+    } else if (state.canonSubtab === "arc") {
+      const activeArcHtml = activeGames.map((g, idx) => `
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <span class="pill pill-green">Game ${idx + 1} · Active</span>
+            <span class="muted small">${esc(g.price)} · ${esc(g.target_date)}</span>
+          </div>
+          <h3 style="margin:0 0 6px;font-size:15px;">${esc(g.title)}</h3>
+          <p class="muted small" style="margin:0;">${esc(g.subtitle)}</p>
+        </div>
+      `).join("");
+
+      const futureArcHtml = futureGames.map((f) => `
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <span class="pill pill-muted">Game ${f.number}</span>
+            <span class="muted small">${esc(f.genre)}</span>
+          </div>
+          <h3 style="margin:0 0 6px;font-size:15px;">${esc(f.title)}</h3>
+          <p class="muted small" style="margin:0 0 10px;">${esc(f.public_summary)}</p>
+          <div style="padding:10px;border-radius:8px;background:#12151d;border:1px solid var(--border);">
+            <div class="small" style="color:var(--red);font-weight:700;margin-bottom:4px;">CANON SPOILER (INTERNAL)</div>
+            <div class="small ${state.spoilerRevealed ? "" : "spoiler-hidden"}">${esc(f.spoiler_detail)}</div>
+          </div>
+        </div>
+      `).join("");
+
+      const neverSayPills = (narrative.locked_never_say_words || []).map((w) => `<span class="pill pill-red">${esc(w)}</span>`).join(" ");
+      const lockedVis = (narrative.locked_marketing_visuals || []).map((v) => `<span class="pill pill-amber">${esc(v)}</span>`).join(" ");
+
+      bodyHtml = `
+        <div class="card" style="border-color:rgba(239,91,91,0.45);margin-bottom:16px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+            <div>
+              <h3 style="margin:0 0 6px;color:var(--red);">Locked Canon Never-Say List (Until Game 5)</h3>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">${neverSayPills}</div>
+              <div style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <span class="muted small" style="margin-right:4px;">Never show in marketing:</span>${lockedVis}
+              </div>
+            </div>
+            <button type="button" id="toggle-canon-spoilers" class="btn ${state.spoilerRevealed ? "btn-danger" : "btn-primary"}">
+              ${state.spoilerRevealed ? "Hide Canon Spoilers" : "Reveal Canon Spoilers"}
+            </button>
+          </div>
+        </div>
+
+        <h3 style="margin:0 0 10px;font-size:16px;">Games 1–3 (Active Trilogy)</h3>
+        <div class="grid-3" style="margin-bottom:18px;">${activeArcHtml}</div>
+
+        <h3 style="margin:0 0 10px;font-size:16px;">Games 4–6 (Series Horizon)</h3>
+        <div class="grid-3">${futureArcHtml}</div>
+      `;
+    } else {
+      const renderSections = (sections) =>
+        (sections || []).map((s) => `
+          <div class="card" style="margin-bottom:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <h3 style="margin:0;font-size:15px;">${esc(s.title)}</h3>
+              ${s.has_spoilers ? `<span class="pill pill-red">Contains Spoilers</span>` : `<span class="pill pill-green">Safe Overview</span>`}
+            </div>
+            <pre class="small ${s.has_spoilers && !state.spoilerRevealed ? "spoiler-hidden" : ""}" style="white-space:pre-wrap;font-family:inherit;margin:0;color:var(--text-muted);">${esc(s.body)}</pre>
+          </div>
+        `).join("");
+
+      bodyHtml = `
+        <div style="display:flex;justify-content:flex-end;margin-bottom:12px;">
+          <button type="button" id="toggle-canon-spoilers" class="btn ${state.spoilerRevealed ? "btn-danger" : "btn-primary"}">
+            ${state.spoilerRevealed ? "Hide Story Spoilers" : "Reveal Story Spoilers"}
+          </button>
+        </div>
+        <div class="grid-2">
+          <div>
+            <h3 style="margin:0 0 10px;">STORY.md</h3>
+            ${renderSections(narrative.story_sections)}
+          </div>
+          <div>
+            <h3 style="margin:0 0 10px;">SERIES-bible.md</h3>
+            ${renderSections(narrative.bible_sections)}
+          </div>
+        </div>
+      `;
+    }
+
+    container.innerHTML = subtabs + bodyHtml;
+
+    container.querySelectorAll(".subtab-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.canonSubtab = b.getAttribute("data-sub") || "objects";
+        renderCanon();
+      });
+    });
+
+    $("#toggle-canon-spoilers")?.addEventListener("click", () => {
+      state.spoilerRevealed = !state.spoilerRevealed;
+      renderCanon();
+    });
+
+    if (state.canonSubtab === "objects") {
+      const drawObjects = () => {
+        const q = state.canonSearch.toLowerCase();
+        const st = state.canonStatusFilter;
+        const objs = objCanon.objects.filter((o) => (st === "ALL" || o.status_tag === st) && JSON.stringify(o).toLowerCase().includes(q));
+        const chars = objCanon.characters.filter((ch) => (st === "ALL" || ch.status_tag === st) && JSON.stringify(ch).toLowerCase().includes(q));
+
+        const root = $("#canon-cards-root");
+        if (!root) return;
+        root.innerHTML = `
+          <h3 style="margin:4px 0 10px;">Canon Objects (${objs.length})</h3>
+          <div class="grid-2" style="margin-bottom:18px;">
+            ${objs.map((o) => `
+              <div class="card">
+                <div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:8px;">
+                  <strong>${esc(o.name)}</strong>
+                  <span class="pill ${statusPillClass(o.status_tag)}">${esc(o.status_tag)}</span>
+                </div>
+                <div class="small" style="margin-bottom:6px;"><strong>Canonical:</strong> <span class="muted">${esc(o.canonical)}</span></div>
+                <div class="small muted"><strong>2D:</strong> ${esc(o.tc2d || "-")}</div>
+                <div class="small muted"><strong>3D:</strong> ${esc(o.tc3d || "-")}</div>
+                <div class="small muted"><strong>SC:</strong> ${esc(o.sc || "-")}</div>
+              </div>
+            `).join("")}
+          </div>
+          <h3 style="margin:4px 0 10px;">Characters &amp; Creatures (${chars.length})</h3>
+          <div class="grid-3">
+            ${chars.map((ch) => `
+              <div class="card">
+                <div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:8px;">
+                  <strong>${esc(ch.name)}</strong>
+                  <span class="pill ${statusPillClass(ch.status_tag)}">${esc(ch.status_tag)}</span>
+                </div>
+                <div class="small"><strong>Model:</strong> <span class="muted">${esc(ch.canonical)}</span></div>
+                <div class="small muted" style="margin-top:4px;"><strong>Used Today:</strong> ${esc(ch.used_today)}</div>
+              </div>
+            `).join("")}
+          </div>
+        `;
+      };
+      drawObjects();
+
+      $("#canon-search")?.addEventListener("input", (e) => {
+        state.canonSearch = e.target.value;
+        drawObjects();
+      });
+      $("#canon-status-filter")?.addEventListener("change", (e) => {
+        state.canonStatusFilter = e.target.value;
+        drawObjects();
+      });
+    }
+  }
+
+  // ---------- TAB 3: KANBAN BOARD ----------
+  function renderKanban() {
+    const container = $("#tab-kanban");
+    if (!container) return;
+
+    if (!state.director?.kanban) {
+      container.innerHTML = renderAwaitingBox("Kanban Board");
+      return;
+    }
+
+    const cardsAll = state.director.kanban || [];
+    const cols = ["Backlog", "In Progress", "Needs Brandon Review", "Done"];
+    const games = ["All", ...new Set(cardsAll.map((c) => c.game).filter(Boolean))];
+    const disciplines = ["All", ...new Set(cardsAll.map((c) => c.discipline).filter(Boolean))];
+
+    container.innerHTML = `
+      <div class="card" style="margin-bottom:16px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <select id="kb-filter-game">${games.map((g) => `<option ${state.kanbanGameFilter === g ? "selected" : ""}>${esc(g)}</option>`).join("")}</select>
+            <select id="kb-filter-disc">${disciplines.map((d) => `<option ${state.kanbanDiscFilter === d ? "selected" : ""}>${esc(d)}</option>`).join("")}</select>
+          </div>
+          <span class="muted small">Synced snapshot (${cardsAll.length} cards) · Edit locally in Studio Director's Portal</span>
+        </div>
+      </div>
+      <div class="kanban-board">
+        ${cols.map((col) => {
+          const cards = cardsAll.filter((c) => {
+            if (c.column !== col) return false;
+            if (state.kanbanGameFilter !== "All" && c.game !== state.kanbanGameFilter) return false;
+            if (state.kanbanDiscFilter !== "All" && c.discipline !== state.kanbanDiscFilter) return false;
+            return true;
+          });
+          return `
+            <div class="kanban-col">
+              <div class="kanban-col-head">
+                <span>${esc(col)}</span>
+                <span class="pill ${col === "Needs Brandon Review" ? "pill-amber" : "pill-muted"}">${cards.length}</span>
+              </div>
+              ${cards.length === 0 ? `<div class="muted small">No cards match filter.</div>` : cards.map((c) => `
+                <div class="kanban-card">
+                  <div style="display:flex;justify-content:space-between;gap:6px;margin-bottom:6px;">
+                    <span class="pill ${c.priority === "Critical" ? "pill-red" : c.priority === "High" ? "pill-amber" : "pill-blue"}">${esc(c.priority || "Medium")}</span>
+                    <span class="muted small">${esc(c.discipline)}</span>
+                  </div>
+                  <div style="font-weight:600;margin-bottom:4px;">${esc(c.title)}</div>
+                  <div class="small muted" style="margin-bottom:6px;">${esc(c.game)}</div>
+                  ${c.notes ? `<div class="small muted" style="background:#12151d;border:1px solid var(--border);border-radius:6px;padding:7px 9px;">${esc(c.notes)}</div>` : ""}
+                </div>
+              `).join("")}
+            </div>
+          `;
+        }).join("")}
+      </div>
+    `;
+
+    $("#kb-filter-game")?.addEventListener("change", (e) => {
+      state.kanbanGameFilter = e.target.value;
+      renderKanban();
+    });
+    $("#kb-filter-disc")?.addEventListener("change", (e) => {
+      state.kanbanDiscFilter = e.target.value;
+      renderKanban();
+    });
+  }
+
+  // ---------- TAB 4: SOCIALS QUEUE (ALL 30 DAYS) ----------
+  function renderSocials() {
+    const container = $("#tab-socials");
+    if (!container) return;
+
+    if (!state.director?.socials) {
+      container.innerHTML = renderAwaitingBox("Socials Queue");
+      return;
+    }
+
+    const socials = state.director.socials;
+    const queue = socials.queue || [];
+    const postingLog = socials.posting_log || [];
+
+    const filtered = queue.filter((q) => {
+      const st = String(q.status || "");
+      if (state.socialsFilter === "pending" && st !== "pending_review") return false;
+      if (state.socialsFilter === "queued" && !["Queued", "Approved", "approved_ready_to_post", "scheduled"].includes(st)) return false;
+      if (state.socialsFilter === "published" && !st.toLowerCase().includes("live") && !st.toLowerCase().includes("dry-run")) return false;
+      if (state.socialsSearch) {
+        const hay = `${q.title} ${q.body} ${q.devlog_body} ${(q.platforms || []).join(" ")}`.toLowerCase();
+        if (!hay.includes(state.socialsSearch.toLowerCase())) return false;
+      }
+      return true;
+    });
+
+    const cardsHtml = filtered.map((q) => {
+      const cc = charCountMeta((q.body || "").length);
+      const devlogBody = q.devlog_body || "";
+      return `
+        <div class="social-queue-card" id="social-card-${esc(q.id)}">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--border);">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="pill pill-amber">Day #${esc(q.day || q.n)}</span>
+              <strong style="font-size:15px;">${esc(q.title)}</strong>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              ${q.scheduled_for ? `<span class="mono small muted">${esc(q.scheduled_for)}</span>` : ""}
+              <span class="pill ${statusPillClass(q.status)}">${esc(formatStatusLabel(q.status))}</span>
+            </div>
+          </div>
+
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+            ${(q.platforms || []).map((p) => `<span class="pill pill-muted">${esc(p)}</span>`).join("")}
+            ${q.image_repo_path ? `<span class="mono small muted" style="margin-left:auto;">Media: ${esc(q.image_repo_path)}</span>` : ""}
+          </div>
+
+          <div style="margin-bottom:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+              <span class="small muted" style="font-weight:600;">Short Social Post</span>
+              <span class="pill ${cc.cls}">${q.body ? esc(cc.label) : "Devlog Only"}</span>
+            </div>
+            <div class="short-social-box">
+              ${q.body ? esc(q.body) : `<span class="muted">Published directly as an itch.io &amp; Game Jolt devlog (no separate short social post).</span>`}
+            </div>
+          </div>
+
+          <details class="devlog-details" ${state.expandAllDevlogs ? "open" : ""}>
+            <summary>Full Devlog Body (${devlogBody.length.toLocaleString()} chars)</summary>
+            <div class="devlog-prose">${formatDevlogHtml(devlogBody)}</div>
+          </details>
+        </div>
+      `;
+    }).join("");
+
+    const logHtml = postingLog.map((entry) => `
+      <div style="padding:10px 0;border-top:1px solid var(--border);">
+        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <strong>${esc(entry.title)}</strong>
+          <span class="mono small muted">${esc(entry.timestamp)}</span>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
+          ${(entry.results || []).map((r) => `
+            <span class="pill ${r.mode === "LIVE" && r.ok ? "pill-green" : r.ok ? "pill-amber" : "pill-red"}" title="${esc(r.detail)}">
+              ${esc(r.platform)}: ${esc(r.mode)}
+            </span>
+          `).join("")}
+        </div>
+        <div class="muted small" style="margin-top:4px;">${esc((entry.results || []).map((r) => `${r.platform}: ${r.detail}`).join(" | "))}</div>
+      </div>
+    `).join("");
+
+    container.innerHTML = `
+      <div class="section-header" style="margin-top:0;">
+        <h2>30-Day Socials &amp; Devlog Queue (${filtered.length} / ${queue.length} Days)</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <input id="socials-search" type="search" placeholder="Search days, titles, copy…" value="${esc(state.socialsSearch)}" style="min-width:210px;" />
+          ${[
+            ["all", `All (${queue.length})`],
+            ["pending", "Pending Review"],
+            ["queued", "Queued / Approved"],
+            ["published", "Published / Dry-Run"],
+          ].map(([k, lbl]) => `
+            <button type="button" class="btn btn-sm soc-filter-btn ${state.socialsFilter === k ? "btn-primary" : ""}" data-filter="${k}">${lbl}</button>
+          `).join("")}
+          <button type="button" id="soc-toggle-devlogs" class="btn btn-sm btn-ghost">${state.expandAllDevlogs ? "Collapse All Devlogs" : "Expand All Devlogs"}</button>
+        </div>
+      </div>
+
+      ${socials.schedule_note ? `<p class="muted small" style="margin:0 0 14px;">${esc(socials.schedule_note)}</p>` : ""}
+
+      <div class="social-queue-list" style="margin-bottom:24px;">
+        ${cardsHtml || `<div class="card muted small">No queued posts match this filter.</div>`}
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 10px;font-size:16px;">Deterministic Posting Log (${postingLog.length})</h3>
+        ${logHtml || `<div class="muted small">No posting runs recorded yet.</div>`}
+      </div>
+    `;
+
+    container.querySelectorAll(".soc-filter-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.socialsFilter = btn.getAttribute("data-filter") || "all";
+        renderSocials();
+      });
+    });
+
+    $("#socials-search")?.addEventListener("input", (e) => {
+      state.socialsSearch = e.target.value;
+      renderSocials();
+      const input = $("#socials-search");
+      if (input) {
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
+    });
+
+    $("#soc-toggle-devlogs")?.addEventListener("click", () => {
+      state.expandAllDevlogs = !state.expandAllDevlogs;
+      renderSocials();
+    });
+  }
+
+  // ---------- TAB 5: ANALYTICS & ENGAGEMENT INBOX ----------
+  function renderAnalytics() {
+    const container = $("#tab-analytics");
+    if (!container) return;
+
+    if (!state.director?.analytics) {
+      container.innerHTML = renderAwaitingBox("Analytics & Engagement Inbox");
+      return;
+    }
+
+    const data = state.director.analytics;
+    const engObj = state.director.engagement || { comments: [] };
+    const allComments = Array.isArray(engObj) ? engObj : (engObj.comments || []);
+    const k = data.kpis || {};
+    const unrepliedCount = allComments.filter((c) => !c.replied).length;
+
+    const sourcesHtml = Object.entries(data.sources || {}).map(([name, st]) => {
+      const s = String(st || "AWAITING_SYNC");
+      const cls = s.includes("LIVE") ? "pill-green" : s.includes("BROWSER") ? "pill-blue" : "pill-amber";
+      return `<span class="pill ${cls}">${esc(name)}: ${esc(s)}</span>`;
+    }).join(" ");
+
+    const platformCardsHtml = Object.entries(data.platforms || {}).map(([pname, pinfo]) => {
+      const pStatus = pinfo?.status || "AWAITING_SYNC";
+      const pLabel = pinfo?.status_label || pStatus;
+      const pillCls = pStatus.includes("LIVE") ? "pill-green" : pStatus.includes("BROWSER") ? "pill-blue" : "pill-amber";
+      return `
+        <div class="card" style="padding:13px 14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+            <strong style="font-size:13px;">${esc(pname)}</strong>
+            <span class="pill ${pillCls}">${esc(pStatus)}</span>
+          </div>
+          <div class="muted small" style="font-size:11px;margin-bottom:8px;">${esc(pLabel)}</div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:11px;" class="mono">
+            <span><span class="muted">Views:</span> ${fmtMetric(pinfo?.views)}</span>
+            <span><span class="muted">Likes:</span> ${fmtMetric(pinfo?.likes)}</span>
+            <span><span class="muted">Comments:</span> ${fmtMetric(pinfo?.comments ?? pinfo?.replies)}</span>
+            ${pinfo?.reposts !== undefined ? `<span><span class="muted">Reposts:</span> ${fmtMetric(pinfo?.reposts)}</span>` : ""}
+            ${pinfo?.downloads !== undefined && pinfo?.downloads !== null ? `<span><span class="muted">DL:</span> ${fmtMetric(pinfo?.downloads)}</span>` : ""}
+            ${pname === "Steam" && pinfo?.wishlists !== undefined ? `<span><span class="muted">WL:</span> ${fmtMetric(pinfo?.wishlists)}</span>` : ""}
+            ${pinfo?.followers !== undefined ? `<span><span class="muted">Followers:</span> ${fmtMetric(pinfo?.followers)}</span>` : ""}
+          </div>
+          ${pinfo?.notes ? `<div class="muted small" style="margin-top:8px;font-size:11px;">${esc(pinfo.notes)}</div>` : ""}
+        </div>
+      `;
+    }).join("");
+
+    const posts = [...(data.posts || [])].sort((a, b) => {
+      const ka = a[state.analyticsSort.key] ?? -1;
+      const kb = b[state.analyticsSort.key] ?? -1;
+      return (ka > kb ? 1 : ka < kb ? -1 : 0) * state.analyticsSort.dir;
+    });
+
+    const scoredPosts = posts.filter((p) => p.engagement_score !== null && p.engagement_score !== undefined);
+    const maxScore = Math.max(...scoredPosts.map((p) => p.engagement_score || 0), 1);
+    const barSvg = scoredPosts.length > 0
+      ? `<svg viewBox="0 0 760 ${Math.max(scoredPosts.length * 36 + 20, 120)}" width="100%" style="display:block;">
+          ${scoredPosts.map((p, idx) => {
+            const y = idx * 36 + 14;
+            const w = Math.max(8, Math.round(((p.engagement_score || 0) / maxScore) * 430));
+            const fill = p.performance_badge === "TOP WINNER" ? "#38c976" : p.performance_badge === "LAGGARD" ? "#ef5b5b" : "#e5a93c";
+            return `
+              <text x="0" y="${y + 13}" fill="#98a2b8" font-size="11" font-family="sans-serif">${esc(p.platform)}: ${esc((p.title || "").slice(0, 32))}</text>
+              <rect x="275" y="${y}" width="${w}" height="18" rx="4" fill="${fill}" opacity="0.88" />
+              <text x="${282 + w}" y="${y + 13}" fill="#edf0f7" font-size="11" font-family="monospace">${p.engagement_score} pts</text>
+            `;
+          }).join("")}
+        </svg>`
+      : `<div class="muted small">No scored posts synced yet.</div>`;
+
+    const engFiltered = allComments.filter((e) => {
+      if (state.engagementFilter === "unreplied") return !e.replied;
+      if (state.engagementFilter === "all") return true;
+      return e.platform === state.engagementFilter;
+    });
+
+    const inboxHtml = engFiltered.length > 0
+      ? engFiltered.map((e) => {
+          const link = e.thread_url || e.url || "";
+          const badgeCls = e.replied ? "pill-green" : e.reply_status === "queued_for_send" ? "pill-blue" : "pill-amber";
+          const badgeLabel = e.reply_status === "sent_live" ? "Sent Live ✓" : e.reply_status === "queued_for_send" ? "Queued" : e.replied ? "Replied ✓" : "Unreplied";
+          return `
+            <div style="padding:12px 0;border-top:1px solid var(--border);">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <div>
+                  <span class="pill pill-blue">${esc(e.platform)}</span>
+                  <strong style="margin-left:6px;">${esc(e.author)}</strong>
+                  <span class="pill ${badgeCls}" style="margin-left:6px;">${esc(badgeLabel)}</span>
+                </div>
+                <span class="muted small mono">${esc(e.timestamp || "")}</span>
+              </div>
+              ${e.post_title ? `<div class="muted small" style="margin-top:4px;font-size:11px;">On: ${esc(e.post_title)}</div>` : ""}
+              <p class="small" style="margin:6px 0 8px;">${esc(e.text)}</p>
+              ${e.reply_text ? `<div class="small muted" style="background:#12151d;border:1px solid var(--border);border-radius:6px;padding:7px 9px;margin-bottom:8px;"><strong>Reply:</strong> ${esc(e.reply_text)}</div>` : ""}
+              ${link ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary">Open Live Thread ↗</a>` : ""}
+            </div>
+          `;
+        }).join("")
+      : `<div class="muted small">${state.engagementFilter === "unreplied" ? "All synced comments are replied!" : "No comments match this filter."}</div>`;
+
+    container.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:16px;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">${sourcesHtml}</div>
+        <span class="muted small mono">Updated: ${esc(data.last_refreshed || "Never synced")}</span>
+      </div>
+
+      <div class="grid-5" style="margin-bottom:18px;">
+        <div class="card"><div class="muted small">Total Downloads</div><div style="font-size:26px;font-weight:700;">${fmtMetric(k.total_downloads)}</div></div>
+        <div class="card"><div class="muted small">Steam Wishlists</div><div style="font-size:26px;font-weight:700;color:var(--amber);">${fmtMetric(k.total_wishlists)}</div></div>
+        <div class="card"><div class="muted small">Total Views</div><div style="font-size:26px;font-weight:700;">${fmtMetric(k.total_views)}</div></div>
+        <div class="card"><div class="muted small">Engagement Rate</div><div style="font-size:26px;font-weight:700;color:var(--green);">${fmtMetric(k.engagement_rate_pct, "%")}</div></div>
+        <div class="card"><div class="muted small">Unreplied Comments</div><div style="font-size:26px;font-weight:700;color:${unrepliedCount > 0 ? "var(--red)" : "var(--green)"};">${unrepliedCount}</div></div>
+      </div>
+
+      <div class="section-header" style="margin-top:0;">
+        <h2>All 8 Platforms — Live Metrics</h2>
+      </div>
+      <div class="grid-4" style="margin-bottom:18px;">${platformCardsHtml}</div>
+
+      <div class="grid-2" style="margin-bottom:18px;">
+        <div class="card">
+          <h3 style="margin:0 0 10px;font-size:16px;">Post Engagement Score Comparison</h3>
+          ${barSvg}
+        </div>
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <h3 style="margin:0;font-size:16px;">Engagement Inbox (${allComments.length})</h3>
+            <select id="eng-filter">
+              <option value="unreplied" ${state.engagementFilter === "unreplied" ? "selected" : ""}>Unreplied Only (${unrepliedCount})</option>
+              <option value="all" ${state.engagementFilter === "all" ? "selected" : ""}>All Comments (${allComments.length})</option>
+              ${[...new Set(allComments.map((c) => c.platform).filter(Boolean))]
+                .map((p) => `<option value="${esc(p)}" ${state.engagementFilter === p ? "selected" : ""}>${esc(p)}</option>`)
+                .join("")}
+            </select>
+          </div>
+          <div style="max-height:420px;overflow:auto;">${inboxHtml}</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 10px;font-size:16px;">Post Performance Comparison (Click Headers to Sort)</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th data-sort="title">Post</th>
+                <th data-sort="platform">Platform</th>
+                <th data-sort="views">Views</th>
+                <th data-sort="likes">Likes</th>
+                <th data-sort="comments">Comments</th>
+                <th data-sort="clicks">Clicks</th>
+                <th data-sort="ctr_pct">CTR %</th>
+                <th data-sort="engagement_score">Score</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${posts.map((p) => `
+                <tr>
+                  <td>${p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(p.title)}</a>` : esc(p.title)}</td>
+                  <td>${esc(p.platform)}</td>
+                  <td class="mono">${fmtMetric(p.views)}</td>
+                  <td class="mono">${fmtMetric(p.likes)}</td>
+                  <td class="mono">${fmtMetric(p.comments)}</td>
+                  <td class="mono">${fmtMetric(p.clicks)}</td>
+                  <td class="mono">${fmtMetric(p.ctr_pct, "%")}</td>
+                  <td class="mono"><strong>${fmtMetric(p.engagement_score)}</strong></td>
+                  <td><span class="pill ${p.performance_badge === "TOP WINNER" ? "pill-green" : p.performance_badge === "LAGGARD" ? "pill-red" : p.performance_badge === "AWAITING SYNC" ? "pill-amber" : "pill-muted"}">${esc(p.performance_badge)}</span></td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    $("#eng-filter")?.addEventListener("change", (e) => {
+      state.engagementFilter = e.target.value;
+      renderAnalytics();
+    });
+
+    container.querySelectorAll("th[data-sort]").forEach((th) => {
+      th.addEventListener("click", () => {
+        const key = th.getAttribute("data-sort");
+        if (state.analyticsSort.key === key) state.analyticsSort.dir *= -1;
+        else {
+          state.analyticsSort.key = key;
+          state.analyticsSort.dir = -1;
+        }
+        renderAnalytics();
+      });
+    });
+  }
+
+  // ---------- TAB 6: MARKETING & PLANS ----------
+  function renderMarketing() {
+    const container = $("#tab-marketing");
+    if (!container) return;
+
+    if (!state.director?.marketing) {
+      container.innerHTML = renderAwaitingBox("Marketing & Plans");
+      return;
+    }
+
+    const mkt = state.director.marketing;
+    const checklist = mkt.checklist || [];
+    const doneCount = checklist.filter((i) => i.done).length;
+    const guardrails = mkt.guardrails || {};
+    const drafts = mkt.patreon_drafts || [];
+    const activeDraft = drafts[state.selectedPatreonIdx] || drafts[0];
+    const calendar = state.director.socials?.queue || [];
+
+    container.innerHTML = `
+      <div class="grid-2" style="margin-bottom:18px;">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+            <h3 style="margin:0;font-size:16px;">Steam Launch &amp; Marketing Checklist</h3>
+            <span class="pill pill-amber">${doneCount}/${checklist.length} Done</span>
+          </div>
+          ${checklist.map((item) => `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--border);">
+              <span style="display:flex;align-items:center;gap:8px;">
+                <span class="pill ${item.done ? "pill-green" : "pill-muted"}">${item.done ? "✓" : "○"}</span>
+                <span style="${item.done ? "text-decoration:line-through;color:var(--text-muted);" : ""}">${esc(item.task)}</span>
+              </span>
+              <span class="pill pill-muted">${esc(item.due)}</span>
+            </div>
+          `).join("")}
+        </div>
+
+        <div class="card">
+          <h3 style="margin:0 0 10px;font-size:16px;">Studio Marketing Guardrails</h3>
+          <div class="small" style="margin-bottom:10px;">
+            <strong style="color:var(--red);">Never Mention AI Tools:</strong>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:5px;">
+              ${(guardrails.zero_ai_mentions || []).map((w) => `<span class="pill pill-red">${esc(w)}</span>`).join("")}
+            </div>
+          </div>
+          <div class="small" style="margin-bottom:10px;">
+            <strong style="color:var(--amber);">Never Show Endgame Spoilers:</strong>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:5px;">
+              ${(guardrails.zero_endgame_spoilers || []).map((w) => `<span class="pill pill-amber">${esc(w)}</span>`).join("")}
+            </div>
+          </div>
+          <ul class="small muted" style="padding-left:18px;margin:10px 0 0;">
+            ${(guardrails.style_rules || []).map((r) => `<li style="margin-bottom:4px;">${esc(r)}</li>`).join("")}
+          </ul>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:18px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
+          <h3 style="margin:0;font-size:16px;">Patreon Copy Drafts (${drafts.length})</h3>
+          <select id="patreon-select">
+            ${drafts.map((d, idx) => `<option value="${idx}" ${idx === state.selectedPatreonIdx ? "selected" : ""}>${esc(d.filename)}</option>`).join("")}
+          </select>
+        </div>
+        <pre class="small" style="white-space:pre-wrap;font-family:inherit;background:#12151d;padding:12px;border-radius:8px;border:1px solid var(--border);max-height:360px;overflow:auto;">${esc(activeDraft ? activeDraft.content : "No Patreon drafts synced.")}</pre>
+      </div>
+
+      <div class="card">
+        <div style="margin-bottom:10px;">
+          <h3 style="margin:0;font-size:16px;">30-Day Devlog &amp; Social Calendar (${calendar.length} Days)</h3>
+          <p class="muted small" style="margin:4px 0 0;">Click any row to read its short social post and full devlog.</p>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Day</th>
+                <th>Date</th>
+                <th>Title</th>
+                <th>Platforms</th>
+                <th>Status</th>
+                <th>Preview</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${calendar.map((row) => {
+                const isOpen = state.marketingPreviewId === row.id;
+                const cc = charCountMeta((row.body || "").length);
+                return `
+                  <tr class="calendar-row ${isOpen ? "is-expanded" : ""}" data-preview-id="${esc(row.id)}">
+                    <td class="mono">#${esc(row.day || row.n)}</td>
+                    <td class="mono small">${esc(row.scheduled_for || row.date || "")}</td>
+                    <td><strong>${esc(row.title)}</strong></td>
+                    <td><div style="display:flex;gap:4px;flex-wrap:wrap;">${(row.platforms || []).map((p) => `<span class="pill pill-muted">${esc(p)}</span>`).join("")}</div></td>
+                    <td><span class="pill ${statusPillClass(row.status)}">${esc(formatStatusLabel(row.status))}</span></td>
+                    <td><button type="button" class="btn btn-sm ${isOpen ? "btn-primary" : ""} cal-preview-btn" data-preview-id="${esc(row.id)}">${isOpen ? "Hide" : "Read"}</button></td>
+                  </tr>
+                  ${isOpen ? `
+                    <tr class="calendar-preview-row">
+                      <td colspan="6">
+                        <div class="cal-preview-card">
+                          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+                            <h4 style="margin:0;font-size:15px;">Day #${esc(row.day || row.n)} · ${esc(row.title)}</h4>
+                            <span class="pill ${cc.cls}">${row.body ? esc(cc.label) : "Devlog Only"}</span>
+                          </div>
+                          ${row.body ? `<div class="short-social-box" style="margin-bottom:10px;">${esc(row.body)}</div>` : ""}
+                          <div class="devlog-prose">${formatDevlogHtml(row.devlog_body)}</div>
+                        </div>
+                      </td>
+                    </tr>
+                  ` : ""}
+                `;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    $("#patreon-select")?.addEventListener("change", (e) => {
+      state.selectedPatreonIdx = Number(e.target.value);
+      renderMarketing();
+    });
+
+    const togglePreview = (pid) => {
+      state.marketingPreviewId = state.marketingPreviewId === pid ? null : pid;
+      renderMarketing();
+    };
+
+    container.querySelectorAll(".calendar-row").forEach((tr) => {
+      tr.addEventListener("click", (e) => {
+        if (e.target.closest("button, a")) return;
+        togglePreview(tr.getAttribute("data-preview-id"));
+      });
+    });
+
+    container.querySelectorAll(".cal-preview-btn").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        togglePreview(btn.getAttribute("data-preview-id"));
+      });
+    });
+  }
+
+  function renderActiveTab() {
+    renderSyncChrome();
+    if (state.tab === "overview") renderOverview();
+    else if (state.tab === "canon") renderCanon();
+    else if (state.tab === "kanban") renderKanban();
+    else if (state.tab === "socials") renderSocials();
+    else if (state.tab === "analytics") renderAnalytics();
+    else if (state.tab === "marketing") renderMarketing();
+  }
+
+  async function fetchDirectorState(showToast = false) {
+    try {
+      const res = await fetch("api/director", { cache: "no-store", credentials: "same-origin" });
+      if (res.status === 401) {
+        location.href = "login";
+        return;
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const payload = await res.json();
+      state.directorSynced = Boolean(payload.directorSynced && payload.director);
+      state.directorNote = payload.note || "";
+      state.director = payload.director || null;
+      state.brain = normalizeBrain(payload.base, payload.projects);
+      state.lastFetchedAt = Date.now();
+      renderActiveTab();
+      if (showToast) toast("Refreshed from CyborgShadow/brain-data");
+    } catch (err) {
+      toast(`Sync error: ${err.message}`);
+    }
+  }
+
+  function switchTab(tab) {
+    if (!TAB_META[tab]) tab = "overview";
+    state.tab = tab;
+    document.querySelectorAll(".nav-link").forEach((a) => {
+      a.classList.toggle("active", a.getAttribute("data-tab") === tab);
+    });
+    document.querySelectorAll(".tab-panel").forEach((p) => {
+      p.classList.toggle("active", p.id === `tab-${tab}`);
+    });
+    $("#page-title").textContent = TAB_META[tab][0];
+    $("#page-subtitle").textContent = TAB_META[tab][1];
+    renderActiveTab();
+  }
+
+  window.addEventListener("hashchange", () => {
+    switchTab((location.hash || "#overview").slice(1));
+  });
+
+  $("#refresh-btn")?.addEventListener("click", () => fetchDirectorState(true));
+
+  setInterval(() => {
+    document.querySelectorAll("[data-countdown]").forEach((el) => {
+      el.textContent = formatCountdown(el.getAttribute("data-countdown"));
+    });
+  }, 1000);
+
+  setInterval(() => fetchDirectorState(false), 30000);
+
+  switchTab((location.hash || "#overview").slice(1));
+  fetchDirectorState(false);
+})();

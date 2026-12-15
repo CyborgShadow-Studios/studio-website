@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import worker, { makeSession } from "../src/index.js";
+import worker, { makeSession, resetDataCache } from "../src/index.js";
 
 const env = {
   ORIGIN: "https://cyborgshadow.com", ALLOWED_GITHUB_ID: "4975019", GITHUB_CLIENT_ID: "cid",
@@ -28,6 +28,8 @@ test("anonymous gets the sign-in page, not the brain", async () => {
   }
   const api = await worker.fetch(req("/admin/api/state"), env);
   assert.equal(api.status, 401);
+  const dirApi = await worker.fetch(req("/admin/api/director"), env);
+  assert.equal(dirApi.status, 401);
 });
 
 test("non-admin paths on the route 404", async () => {
@@ -104,4 +106,62 @@ test("forged, expired or wrong-user sessions are refused", async () => {
     assert.equal((await worker.fetch(req("/admin/", "cs_admin=" + c), env)).status, 401);
   }
   assert.equal((await worker.fetch(req("/admin/", "cs_admin=" + good), { ...env, SESSION_SECRET: "other".repeat(8) })).status, 401);
+});
+
+test("/admin/api/director falls back gracefully when director.json is missing", async () => {
+  resetDataCache();
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith("/contents/director.json")) return new Response("Not Found", { status: 404 });
+    return prevFetch(url, init);
+  };
+  try {
+    const c = await makeSession(env, 4975019);
+    const res = await worker.fetch(req("/admin/api/director", "cs_admin=" + c), env);
+    assert.equal(res.status, 200);
+    const j = await res.json();
+    assert.equal(j.directorSynced, false);
+    assert.equal(j.director, null);
+    assert.equal(j.base.agents[0].id, "a");
+    assert.equal(j.projects[0].project, "shidoku");
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("/admin/api/director returns director.json alongside state.json and projects", async () => {
+  resetDataCache();
+  const prevFetch = globalThis.fetch;
+  const mockDirector = {
+    schema_version: 1,
+    generated_at: "2026-12-15T21:30:00Z",
+    overview: { games: [{ id: "tc-2d", title: "Tobin's Cave" }], milestones: [], roadmap_future: [] },
+    kanban: [{ id: "kb-101", title: "Valve review", column: "Needs Brandon Review" }],
+    socials: { queue: [{ id: "day-02", day: 2, title: "Lights off" }], posting_log: [] },
+    analytics: { platforms: { Steam: { status: "LIVE", views: 15 } }, posts: [], kpis: { total_views: 15 } },
+    engagement: { comments: [{ id: "c1", platform: "X / Twitter", author: "@Hollowed_Den_", replied: false }] },
+    marketing: { checklist: [], patreon_drafts: [], guardrails: {} },
+  };
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith("/contents/director.json")) {
+      return new Response(JSON.stringify(mockDirector), { status: 200 });
+    }
+    return prevFetch(url, init);
+  };
+  try {
+    const c = await makeSession(env, 4975019);
+    const res = await worker.fetch(req("/admin/api/director", "cs_admin=" + c), env);
+    assert.equal(res.status, 200);
+    const j = await res.json();
+    assert.equal(j.directorSynced, true);
+    assert.equal(j.director.schema_version, 1);
+    assert.equal(j.director.overview.games[0].id, "tc-2d");
+    assert.equal(j.director.kanban[0].id, "kb-101");
+    assert.equal(j.director.socials.queue[0].day, 2);
+    assert.equal(j.director.analytics.platforms.Steam.views, 15);
+    assert.equal(j.base.agents[0].id, "a");
+    assert.equal(j.projects[0].project, "shidoku");
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
 });
