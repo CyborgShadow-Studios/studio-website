@@ -43,7 +43,11 @@
     ],
     canon: [
       "Canon & Series",
-      "Canonical objects, characters, 6-game series arc with spoiler veil, and locked never-say words.",
+      "Studio Canon standards, per-character 3D pipeline matrix, canonical objects, and 6-game series arc.",
+    ],
+    checklists: [
+      "QA & Studio Checklists",
+      "Plain-English review of agent-created QA pass steps, build gates, test cases, and charters.",
     ],
     kanban: [
       "Kanban Board",
@@ -73,9 +77,14 @@
     agentProjectFilter: "all",
     openAgents: new Set(),
     spoilerRevealed: false,
-    canonSubtab: "objects",
+    canonSubtab: "pipeline",
+    pipelineFilter: "all",
+    pipelineSearch: "",
     canonSearch: "",
     canonStatusFilter: "ALL",
+    checklistCategory: "All",
+    checklistStatusFilter: "all",
+    checklistSearch: "",
     kanbanGameFilter: "All",
     kanbanDiscFilter: "All",
     socialsFilter: "all",
@@ -124,16 +133,16 @@
 
   function statusPillClass(status) {
     const s = String(status || "").toLowerCase();
-    if (s === "green" || s === "same" || s === "approved" || s === "locked canon" || s.includes("live") || s.includes("posted")) {
+    if (s === "green" || s === "same" || s === "approved" || s === "locked canon" || s === "valid" || s.startsWith("locked") || s.startsWith("cleaned") || s.startsWith("rigged") || s.includes("live") || s.includes("posted")) {
       return "pill-green";
     }
-    if (s === "approved_ready_to_post" || s === "queued" || s.includes("dry-run") || s.includes("browser") || s === "concept ready") {
+    if (s === "blue" || s === "approved_ready_to_post" || s === "queued" || s.includes("dry-run") || s.includes("browser") || s === "concept ready" || s.startsWith("ready for")) {
       return "pill-blue";
     }
-    if (s === "amber" || s.includes("progress") || s === "candidate" || s === "check" || s === "pending_review" || s === "scheduled" || s.includes("awaiting")) {
+    if (s === "amber" || s === "needs_edit" || s.includes("progress") || s.includes("candidate") || s === "check" || s === "pending_review" || s === "scheduled" || s.includes("awaiting") || s.includes("partial") || s.includes("no studio") || s.includes("align")) {
       return "pill-amber";
     }
-    if (s === "red" || s === "different" || s === "none" || s.includes("needs")) {
+    if (s === "red" || s === "different" || s === "none" || s === "rejected" || s === "missing" || s.includes("needs")) {
       return "pill-red";
     }
     return "pill-muted";
@@ -457,6 +466,42 @@
   }
 
   // ---------- TAB 2: CANON & SERIES ----------
+  function renderCanonStandardBanner(pipeline) {
+    const std = pipeline?.standards || {};
+    const stages = std.base_canon_stages || [
+      { stage: 1, name: "A-Pose Concept Drawing", artifact: "<id>_apose_concept.png", summary: "Locked front-facing A-pose character sheet before any 3D work." },
+      { stage: 2, name: "Cleaned 3D Model Base", artifact: "<id>_npc.glb", summary: "Pruned <=15k tris, 0 tears, 0 back-face culling leaks, exact human vs. dwarf height." },
+      { stage: 3, name: "Rigged & Animated Game-Ready Model", artifact: "<id>.fbx + Unity URP Prefab", summary: "Skeletonized, skinned, weight-painted, retargeted animations + Unity URP prefab." },
+    ];
+    const storyRule = std.story_canon_rule || "Every 2D still, dialogue portrait, cutscene, or marketing appearance is posed from the locked Base Canon 3D model first and painted over so characters never drift across Games 1–6.";
+    return `
+      <div class="canon-standard-banner">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+          <div>
+            <span class="pill pill-amber">Studio Canon Standard</span>
+            <h2 style="margin:6px 0 4px;font-size:17px;">Base Canon (3 Stages per Character) &amp; Story Canon</h2>
+          </div>
+          <span class="muted small">Applies to Tobin, Sprocket, and all 17 Supply Camp folks</span>
+        </div>
+        <div class="stage-grid-3">
+          ${stages.map((st) => `
+            <div class="stage-box">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
+                <strong style="font-size:13px;">Stage ${esc(st.stage)}: ${esc(st.name)}</strong>
+                <code class="small" style="color:var(--amber);">${esc(st.artifact)}</code>
+              </div>
+              <div class="muted small">${esc(st.summary)}</div>
+            </div>
+          `).join("")}
+        </div>
+        <div class="story-canon-call">
+          <strong style="color:var(--blue);">Story Canon:</strong>
+          <span>${esc(storyRule)}</span>
+        </div>
+      </div>
+    `;
+  }
+
   function renderCanon() {
     const container = $("#tab-canon");
     if (!container) return;
@@ -468,6 +513,8 @@
 
     const canon = state.director.canon;
     const objCanon = canon.objects_canon || { objects: [], characters: [], counts: {} };
+    const pipeline = canon.canon_pipeline || { summary: {}, characters: [] };
+    const charCount = (pipeline.characters || []).length;
     const narrative = canon.narrative || {
       story_sections: [],
       bible_sections: [],
@@ -476,9 +523,13 @@
     };
     const activeGames = state.director.overview?.games || [];
     const futureGames = state.director.overview?.roadmap_future || [];
+    const bannerHtml = renderCanonStandardBanner(pipeline);
 
     const subtabs = `
       <div class="subtabs">
+        <button type="button" class="subtab-btn ${state.canonSubtab === "pipeline" ? "active" : ""}" data-sub="pipeline">
+          Character Canon Matrix (${charCount})
+        </button>
         <button type="button" class="subtab-btn ${state.canonSubtab === "objects" ? "active" : ""}" data-sub="objects">
           Canon Objects &amp; Characters (${objCanon.objects.length + objCanon.characters.length})
         </button>
@@ -492,7 +543,31 @@
     `;
 
     let bodyHtml = "";
-    if (state.canonSubtab === "objects") {
+    if (state.canonSubtab === "pipeline") {
+      const sum = pipeline.summary || {};
+      const filterPills = [
+        ["all", `All Characters (${sum.total ?? charCount})`],
+        ["core", "Core Cast (Tobin & Sprocket)"],
+        ["stage2_ready", `Stage 2 Ready (${sum.stage2_cleaned ?? 0})`],
+        ["awaiting_meshy6", `Awaiting Meshy-6 (${sum.awaiting_meshy6 ?? 0})`],
+        ["needs_rig", "Needs Stage 3 Rig"],
+      ];
+      bodyHtml = charCount > 0 ? `
+        <div class="grid-4" style="margin-bottom:14px;">
+          <div class="card"><div class="muted small">Tracked Characters</div><div style="font-size:24px;font-weight:700;">${sum.total ?? charCount}</div></div>
+          <div class="card"><div class="muted small">Stage 1: A-Pose Concept</div><div style="font-size:24px;font-weight:700;color:var(--green);">${sum.stage1_locked ?? 0} / ${sum.total ?? charCount}</div></div>
+          <div class="card"><div class="muted small">Stage 2: Cleaned 3D Base</div><div style="font-size:24px;font-weight:700;color:var(--green);">${sum.stage2_cleaned ?? 0} <span class="small muted">(${sum.awaiting_meshy6 ?? 0} awaiting Meshy-6)</span></div></div>
+          <div class="card"><div class="muted small">Stage 3: Rigged &amp; Prefabbed</div><div style="font-size:24px;font-weight:700;color:var(--amber);">${sum.stage3_rigged ?? 0} / ${sum.total ?? charCount}</div></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            ${filterPills.map(([k, lbl]) => `<button type="button" class="btn btn-sm ${state.pipelineFilter === k ? "btn-primary" : ""}" data-pipe-filter="${esc(k)}">${esc(lbl)}</button>`).join("")}
+          </div>
+          <input id="pipeline-search" type="search" placeholder="Search character name, id, role, or file…" value="${esc(state.pipelineSearch)}" style="min-width:250px;" />
+        </div>
+        <div id="pipeline-matrix-root"></div>
+      ` : renderAwaitingBox("Character Canon Matrix");
+    } else if (state.canonSubtab === "objects") {
       const c = objCanon.counts || {};
       bodyHtml = `
         <div class="grid-4" style="margin-bottom:14px;">
@@ -595,11 +670,11 @@
       `;
     }
 
-    container.innerHTML = subtabs + bodyHtml;
+    container.innerHTML = bannerHtml + subtabs + bodyHtml;
 
     container.querySelectorAll(".subtab-btn").forEach((b) => {
       b.addEventListener("click", () => {
-        state.canonSubtab = b.getAttribute("data-sub") || "objects";
+        state.canonSubtab = b.getAttribute("data-sub") || "pipeline";
         renderCanon();
       });
     });
@@ -608,6 +683,71 @@
       state.spoilerRevealed = !state.spoilerRevealed;
       renderCanon();
     });
+
+    if (state.canonSubtab === "pipeline" && charCount > 0) {
+      const drawPipeline = () => {
+        const q = (state.pipelineSearch || "").toLowerCase();
+        const pf = state.pipelineFilter || "all";
+        const rows = (pipeline.characters || []).filter((ch) => {
+          if (pf === "core" && ch.category !== "Core Cast") return false;
+          if (pf === "stage2_ready" && !ch.stage2_ready) return false;
+          if (pf === "awaiting_meshy6" && !ch.awaiting_meshy6) return false;
+          if (pf === "needs_rig" && ch.stage3_ready) return false;
+          if (q && !JSON.stringify(ch).toLowerCase().includes(q)) return false;
+          return true;
+        });
+        const root = $("#pipeline-matrix-root");
+        if (!root) return;
+        root.innerHTML = `
+          <div class="card">
+            <div class="table-wrap">
+              <table class="pipeline-table">
+                <thead>
+                  <tr>
+                    <th>Character</th>
+                    <th>Target Height</th>
+                    <th>Stage 1 · Concept</th>
+                    <th>Stage 2 · Cleaned 3D Base</th>
+                    <th>Stage 3 · Rigged &amp; Animated</th>
+                    <th>Story Canon &amp; Disk Files</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${rows.map((ch) => `
+                    <tr>
+                      <td>
+                        <div style="font-weight:700;">${esc(ch.name)} <span class="mono muted small">(${esc(ch.id)})</span></div>
+                        <div class="muted small">${esc(ch.role)} · ${esc(ch.category)}</div>
+                      </td>
+                      <td class="mono small">${esc(ch.target_height)}</td>
+                      <td><span class="pill ${statusPillClass(ch.stage1_tone)}">${esc(ch.stage1_status)}</span></td>
+                      <td><span class="pill ${statusPillClass(ch.stage2_tone)}">${esc(ch.stage2_status)}</span></td>
+                      <td><span class="pill ${statusPillClass(ch.stage3_tone)}">${esc(ch.stage3_status)}</span></td>
+                      <td style="min-width:240px;">
+                        <div class="small" style="margin-bottom:4px;">${(ch.story_canon_appearances || []).map((a) => `<div>• ${esc(a)}</div>`).join("")}</div>
+                        ${ch.pipeline_note ? `<div class="muted small">${esc(ch.pipeline_note)}</div>` : ""}
+                        ${(ch.files_found || []).length > 0 ? `<div class="mono small muted" style="margin-top:4px;">On disk: ${esc(ch.files_found.join(", "))}</div>` : ""}
+                      </td>
+                    </tr>
+                  `).join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      };
+      drawPipeline();
+      container.querySelectorAll("[data-pipe-filter]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.pipelineFilter = btn.getAttribute("data-pipe-filter") || "all";
+          renderCanon();
+        });
+      });
+      $("#pipeline-search")?.addEventListener("input", (e) => {
+        state.pipelineSearch = e.target.value;
+        drawPipeline();
+      });
+    }
 
     if (state.canonSubtab === "objects") {
       const drawObjects = () => {
@@ -660,6 +800,151 @@
         drawObjects();
       });
     }
+  }
+
+  // ---------- TAB 2B: QA & STUDIO CHECKLISTS ----------
+  function formatReviewLabel(status) {
+    if (status === "valid") return "Valid";
+    if (status === "needs_edit") return "Needs Edit";
+    if (status === "rejected") return "Not Valid / Remove";
+    return "Unreviewed";
+  }
+
+  function renderChecklists() {
+    const container = $("#tab-checklists");
+    if (!container) return;
+
+    if (!state.director?.checklists) {
+      container.innerHTML = renderAwaitingBox("QA & Studio Checklists");
+      return;
+    }
+
+    const data = state.director.checklists;
+    const sum = data.summary || { total: 0, unreviewed: 0, valid: 0, needs_edit: 0, rejected: 0 };
+    const cats = ["All", ...(data.categories || [])];
+    const catCounts = {};
+    for (const it of data.items || []) {
+      catCounts[it.category] = (catCounts[it.category] || 0) + 1;
+    }
+
+    const statCards = [
+      ["all", "Total Items", sum.total, ""],
+      ["unreviewed", "Unreviewed", sum.unreviewed, "color:var(--text-muted);"],
+      ["valid", "Valid", sum.valid, "color:var(--green);"],
+      ["needs_edit", "Needs Edit", sum.needs_edit, "color:var(--amber);"],
+      ["rejected", "Not Valid / Remove", sum.rejected, "color:var(--red);"],
+    ];
+
+    container.innerHTML = `
+      <div class="grid-5" style="margin-bottom:16px;">
+        ${statCards.map(([k, lbl, val, style]) => `
+          <div class="card summary-stat-card ${state.checklistStatusFilter === k ? "active" : ""}" data-chk-stat="${esc(k)}">
+            <div class="muted small">${esc(lbl)}</div>
+            <div style="font-size:24px;font-weight:700;${style}">${val}</div>
+          </div>
+        `).join("")}
+      </div>
+
+      <div class="card" style="margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+            <input id="chk-search" type="search" placeholder="Search ID (ST-03, DM-10), title, or source file…" value="${esc(state.checklistSearch)}" style="min-width:280px;" />
+            <select id="chk-status-filter">
+              <option value="all" ${state.checklistStatusFilter === "all" ? "selected" : ""}>All Statuses</option>
+              <option value="unreviewed" ${state.checklistStatusFilter === "unreviewed" ? "selected" : ""}>Unreviewed (${sum.unreviewed})</option>
+              <option value="valid" ${state.checklistStatusFilter === "valid" ? "selected" : ""}>Valid (${sum.valid})</option>
+              <option value="needs_edit" ${state.checklistStatusFilter === "needs_edit" ? "selected" : ""}>Needs Edit (${sum.needs_edit})</option>
+              <option value="rejected" ${state.checklistStatusFilter === "rejected" ? "selected" : ""}>Not Valid / Remove (${sum.rejected})</option>
+            </select>
+          </div>
+          <span class="muted small">Synced snapshot · Mark Valid / Needs Edit / Reject locally in Studio Director's Portal</span>
+        </div>
+
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${cats.map((c) => {
+            const count = c === "All" ? (data.items || []).length : (catCounts[c] || 0);
+            return `<button type="button" class="btn btn-sm ${state.checklistCategory === c ? "btn-primary" : ""}" data-chk-cat="${esc(c)}">${esc(c)} (${count})</button>`;
+          }).join("")}
+        </div>
+      </div>
+
+      <div id="checklist-items-root"></div>
+    `;
+
+    const drawItems = () => {
+      const q = (state.checklistSearch || "").toLowerCase();
+      const cat = state.checklistCategory || "All";
+      const sf = state.checklistStatusFilter || "all";
+
+      const filtered = (data.items || []).filter((it) => {
+        if (cat !== "All" && it.category !== cat) return false;
+        if (sf !== "all" && (it.review_status || "unreviewed") !== sf) return false;
+        if (q) {
+          const hay = `${it.id} ${it.category} ${it.group} ${it.title} ${it.description} ${it.source_file} ${it.review_note || ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      const root = $("#checklist-items-root");
+      if (!root) return;
+      if (filtered.length === 0) {
+        root.innerHTML = `<div class="card"><div class="muted">No checklist items match your current filter.</div></div>`;
+        return;
+      }
+
+      root.innerHTML = `
+        <div class="muted small" style="margin-bottom:10px;">Showing ${filtered.length} of ${(data.items || []).length} checklist items</div>
+        ${filtered.map((it) => {
+          const st = it.review_status || "unreviewed";
+          return `
+            <div class="checklist-card status-${esc(st)}">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span class="pill pill-blue mono">${esc(it.id)}</span>
+                  <span class="pill pill-muted">${esc(it.category)}</span>
+                  ${it.priority && it.priority !== "-" ? `<span class="pill pill-amber">${esc(it.priority)}</span>` : ""}
+                  ${it.method && it.method !== "-" ? `<span class="muted small mono">${esc(it.method)}</span>` : ""}
+                </div>
+                <span class="pill ${statusPillClass(st)}">${esc(formatReviewLabel(st))}</span>
+              </div>
+              <div style="font-weight:700;font-size:15px;margin-bottom:4px;">${esc(it.title)}</div>
+              <div class="small" style="color:var(--text-muted);margin-bottom:8px;line-height:1.55;">${esc(it.description)}</div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                <span class="mono small muted">Source: ${esc(it.source_file)}</span>
+                ${it.review_note ? `<span class="small" style="color:var(--amber);">Note: ${esc(it.review_note)}</span>` : ""}
+              </div>
+            </div>
+          `;
+        }).join("")}
+      `;
+    };
+
+    drawItems();
+
+    container.querySelectorAll("[data-chk-stat]").forEach((card) => {
+      card.addEventListener("click", () => {
+        state.checklistStatusFilter = card.getAttribute("data-chk-stat") || "all";
+        renderChecklists();
+      });
+    });
+
+    container.querySelectorAll("[data-chk-cat]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.checklistCategory = btn.getAttribute("data-chk-cat") || "All";
+        renderChecklists();
+      });
+    });
+
+    $("#chk-status-filter")?.addEventListener("change", (e) => {
+      state.checklistStatusFilter = e.target.value;
+      drawItems();
+    });
+
+    $("#chk-search")?.addEventListener("input", (e) => {
+      state.checklistSearch = e.target.value;
+      drawItems();
+    });
   }
 
   // ---------- TAB 3: KANBAN BOARD ----------
@@ -1203,6 +1488,7 @@
     renderSyncChrome();
     if (state.tab === "overview") renderOverview();
     else if (state.tab === "canon") renderCanon();
+    else if (state.tab === "checklists") renderChecklists();
     else if (state.tab === "kanban") renderKanban();
     else if (state.tab === "socials") renderSocials();
     else if (state.tab === "analytics") renderAnalytics();

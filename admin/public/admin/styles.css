@@ -646,10 +646,67 @@ th {
   max-width: 360px;
 }
 
+/* Canon Standard Banner & Character Pipeline Matrix */
+.canon-standard-banner {
+  background: linear-gradient(135deg, #1a1f2b 0%, #141822 100%);
+  border: 1px solid var(--border-warm);
+  border-radius: var(--radius);
+  padding: 18px 20px;
+  margin-bottom: 18px;
+}
+.stage-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 12px 0;
+}
+.stage-box {
+  background: #12151d;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 11px 13px;
+}
+.story-canon-call {
+  background: rgba(88, 166, 255, 0.08);
+  border: 1px solid rgba(88, 166, 255, 0.28);
+  border-radius: var(--radius-sm);
+  padding: 10px 13px;
+  font-size: 13px;
+}
+.pipeline-table th {
+  cursor: default;
+  white-space: nowrap;
+}
+
+/* Checklists Review */
+.summary-stat-card {
+  cursor: pointer;
+  transition: border-color 0.14s ease, transform 0.12s ease;
+}
+.summary-stat-card:hover {
+  border-color: var(--border-warm);
+  transform: translateY(-1px);
+}
+.summary-stat-card.active {
+  border-color: var(--amber);
+  background: #212532;
+}
+.checklist-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  margin-bottom: 10px;
+}
+.checklist-card.status-valid { border-left: 3px solid var(--green); }
+.checklist-card.status-needs_edit { border-left: 3px solid var(--amber); }
+.checklist-card.status-rejected { border-left: 3px solid var(--red); }
+
 @media (max-width: 1180px) {
   .scorecard-grid, .kanban-board, .agent-feed-layout { grid-template-columns: 1fr 1fr; }
   .grid-5 { grid-template-columns: repeat(2, 1fr); }
   .grid-4 { grid-template-columns: repeat(2, 1fr); }
+  .stage-grid-3 { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 820px) {

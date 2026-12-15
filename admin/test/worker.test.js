@@ -136,6 +136,12 @@ test("/admin/api/director returns director.json alongside state.json and project
     schema_version: 1,
     generated_at: "2026-12-15T21:30:00Z",
     overview: { games: [{ id: "tc-2d", title: "Tobin's Cave" }], milestones: [], roadmap_future: [] },
+    canon: {
+      objects_canon: { objects: [], characters: [], counts: {} },
+      canon_pipeline: { summary: { total: 19 }, characters: [{ id: "tobin", target_height: "4'4\" / 1.32 m (Dwarf)" }] },
+      narrative: { story_sections: [], bible_sections: [], locked_never_say_words: [], locked_marketing_visuals: [] },
+    },
+    checklists: { summary: { total: 126, unreviewed: 126, valid: 0, needs_edit: 0, rejected: 0 }, categories: ["Steam Checks (ST)"], items: [{ id: "ST-03" }] },
     kanban: [{ id: "kb-101", title: "Valve review", column: "Needs Brandon Review" }],
     socials: { queue: [{ id: "day-02", day: 2, title: "Lights off" }], posting_log: [] },
     analytics: { platforms: { Steam: { status: "LIVE", views: 15 } }, posts: [], kpis: { total_views: 15 } },
@@ -156,6 +162,10 @@ test("/admin/api/director returns director.json alongside state.json and project
     assert.equal(j.directorSynced, true);
     assert.equal(j.director.schema_version, 1);
     assert.equal(j.director.overview.games[0].id, "tc-2d");
+    assert.equal(j.director.canon.canon_pipeline.summary.total, 19);
+    assert.equal(j.director.canon.canon_pipeline.characters[0].id, "tobin");
+    assert.equal(j.director.checklists.summary.total, 126);
+    assert.equal(j.director.checklists.items[0].id, "ST-03");
     assert.equal(j.director.kanban[0].id, "kb-101");
     assert.equal(j.director.socials.queue[0].day, 2);
     assert.equal(j.director.analytics.platforms.Steam.views, 15);
