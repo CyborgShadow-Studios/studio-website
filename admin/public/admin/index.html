@@ -30,7 +30,7 @@
             <span class="nav-dot"></span>Overview &amp; Readiness
           </a>
           <a href="#canon" class="nav-link" data-tab="canon">
-            <span class="nav-dot"></span>Canon &amp; Series
+            <span class="nav-dot"></span>Universe, Canon, &amp; Assets
           </a>
           <a href="#checklists" class="nav-link" data-tab="checklists">
             <span class="nav-dot"></span>QA &amp; Checklists
@@ -84,6 +84,21 @@
       <section id="tab-analytics" class="tab-panel"></section>
       <section id="tab-marketing" class="tab-panel"></section>
     </main>
+  </div>
+
+  <!-- Character & Scene Canon Inspector Modal -->
+  <div id="inspector-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="inspector-modal-close"></div>
+    <div class="modal-card inspector-modal-card">
+      <div class="modal-header">
+        <div>
+          <div id="inspector-title" class="modal-title">Canon Inspector</div>
+          <div id="inspector-subtitle" class="muted mono small"></div>
+        </div>
+        <button class="btn btn-sm btn-ghost" id="inspector-modal-x" type="button">✕ Close</button>
+      </div>
+      <div id="inspector-body" class="inspector-modal-body"></div>
+    </div>
   </div>
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>

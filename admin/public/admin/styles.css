@@ -677,6 +677,131 @@ th {
   cursor: default;
   white-space: nowrap;
 }
+.pipeline-row-clickable {
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+.pipeline-row-clickable:hover {
+  background: rgba(229, 169, 60, 0.08);
+}
+
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+.modal.hidden { display: none; }
+.modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(6, 8, 12, 0.82);
+}
+.modal-card {
+  position: relative;
+  z-index: 2;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-warm);
+  border-radius: var(--radius);
+  max-width: 1080px;
+  width: 100%;
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  box-shadow: var(--shadow);
+}
+.modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+}
+.modal-title { font-weight: 700; font-size: 15px; }
+.inspector-modal-body {
+  padding: 18px 20px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.inspector-lock-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.inspector-lock-card {
+  background: #12151d;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+}
+.inspector-lock-card.locked { border-left: 3px solid var(--green); }
+.inspector-lock-card.unlocked { border-left: 3px solid var(--amber); }
+
+.violation-item {
+  background: rgba(239, 91, 91, 0.07);
+  border: 1px solid rgba(239, 91, 91, 0.3);
+  border-radius: var(--radius-sm);
+  padding: 9px 12px;
+}
+.violation-item.warn {
+  background: rgba(229, 169, 60, 0.07);
+  border-color: rgba(229, 169, 60, 0.35);
+}
+
+.char-thumb-placeholder {
+  width: 38px;
+  height: 38px;
+  border-radius: 8px;
+  border: 1px dashed var(--border);
+  background: #11141c;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.asset-group-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+.asset-item-card, .scene-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.scene-card {
+  cursor: pointer;
+  transition: border-color 0.14s ease, transform 0.12s ease;
+}
+.scene-card:hover {
+  border-color: var(--amber);
+  transform: translateY(-1px);
+}
+.asset-item-card.status-locked_canon, .scene-card.status-locked_canon { border-left: 3px solid var(--green); }
+.asset-item-card.status-needs_edit, .scene-card.status-needs_edit { border-left: 3px solid var(--amber); }
+.asset-item-card.status-flag_violation, .scene-card.status-flag_violation { border-left: 3px solid var(--red); }
+
+.pending-rev-banner {
+  background: rgba(229, 169, 60, 0.08);
+  border: 1px solid var(--border-warm);
+  border-radius: var(--radius);
+  padding: 12px 16px;
+  margin-bottom: 14px;
+}
+
+@media (max-width: 1024px) {
+  .inspector-lock-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 
 /* Checklists Review */
 .summary-stat-card {
