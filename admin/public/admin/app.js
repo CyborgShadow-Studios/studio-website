@@ -78,6 +78,8 @@
     openAgents: new Set(),
     spoilerRevealed: false,
     canonSubtab: "pipeline",
+    storyBucket: "overall",
+    storyRawDocsOpen: false,
     pipelineFilter: "all",
     pipelineSearch: "",
     sceneGameFilter: "all",
@@ -647,6 +649,465 @@
     `;
   }
 
+  const STORY_BUCKET_LABELS = {
+    overall: "Overall Series",
+    game1: "Game 1: Tobin's Cave",
+    game2: "Game 2: 3-Deeper",
+    game3: "Game 3: Supply Camp",
+    game4: "Game 4: Automation",
+    game5: "Game 5: Tycoon",
+    game6: "Game 6: Finale",
+  };
+
+  const VISUAL_STYLE_PILLS = {
+    game1: "2D Top-Down + 3D Underneath",
+    game2: "Fully 3D",
+    game3: "2.5D/3D",
+    game4: "All 3D",
+    game5: "All 2D Drawn",
+    game6: "Mixed-Media Hybrid",
+  };
+
+  function getGameBucketMeta(gameKey, overview) {
+    const games = overview?.games || [];
+    const byId = {
+      game1: games.find((g) => g.id === "tc-2d"),
+      game2: games.find((g) => g.id === "tc-3d"),
+      game3: games.find((g) => g.id === "tc-sc"),
+    };
+    const g = byId[gameKey];
+    if (gameKey === "game1") {
+      const sub = g?.subtitle || "";
+      const label = sub.includes("Valve review") ? "In Valve Review · Jan 7" : "Ship Ready · Jan 7";
+      return { statusLabel: label, pillClass: "pill-green" };
+    }
+    if (gameKey === "game2") {
+      const br = g?.git?.branch ? ` · ${g.git.branch}` : "";
+      return { statusLabel: `In Dev${br || " · Vertical Slice"}`, pillClass: "pill-amber" };
+    }
+    if (gameKey === "game3") {
+      const br = g?.git?.branch ? ` · ${g.git.branch}` : " · daycycle-v2";
+      return { statusLabel: `In Dev${br}`, pillClass: "pill-amber" };
+    }
+    if (gameKey === "game4") return { statusLabel: "Planned · Series Horizon", pillClass: "pill-muted" };
+    if (gameKey === "game5") return { statusLabel: "Planned · Series Horizon", pillClass: "pill-muted" };
+    return { statusLabel: "Planned · Series Finale", pillClass: "pill-blue" };
+  }
+
+  function formatColonPrefix(text) {
+    const raw = String(text || "");
+    const idx = raw.indexOf(":");
+    if (idx > 0 && idx < 42) {
+      return `<strong>${esc(raw.slice(0, idx + 1))}</strong> ${esc(raw.slice(idx + 1).trimStart())}`;
+    }
+    return esc(raw);
+  }
+
+  function renderStoryRawDocsToggle(narrative) {
+    const storySections = narrative?.story_sections || [];
+    const bibleSections = narrative?.bible_sections || [];
+    if (!storySections.length && !bibleSections.length) return "";
+    const renderSections = (sections) =>
+      sections.map((s) => `
+        <div class="card" style="margin-bottom:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <h4 style="margin:0;font-size:14px;">${esc(s.title)}</h4>
+            ${s.has_spoilers ? `<span class="pill pill-red">Contains Spoilers</span>` : `<span class="pill pill-green">Safe Overview</span>`}
+          </div>
+          <pre class="small ${s.has_spoilers && !state.spoilerRevealed ? "spoiler-hidden" : ""}" style="white-space:pre-wrap;font-family:inherit;margin:0;color:var(--text-muted);">${esc(s.body)}</pre>
+        </div>
+      `).join("");
+
+    return `
+      <details id="story-raw-docs-details" class="story-raw-details" ${state.storyRawDocsOpen ? "open" : ""}>
+        <summary>View Raw Source Docs (STORY.md / SERIES-bible.md)</summary>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+          <span class="muted small">Legacy raw markdown sections preserved for deep reference.</span>
+          <button type="button" id="toggle-story-raw-spoilers" class="btn btn-sm ${state.spoilerRevealed ? "btn-danger" : "btn-primary"}">
+            ${state.spoilerRevealed ? "Hide Story Spoilers" : "Reveal Story Spoilers"}
+          </button>
+        </div>
+        <div class="grid-2">
+          <div>
+            <h4 style="margin:0 0 10px;">STORY.md</h4>
+            ${renderSections(storySections)}
+          </div>
+          <div>
+            <h4 style="margin:0 0 10px;">SERIES-bible.md</h4>
+            ${renderSections(bibleSections)}
+          </div>
+        </div>
+      </details>
+    `;
+  }
+
+  function renderStoryBibleDashboardHtml(bible, narrative, overview) {
+    const rawDocsHtml = renderStoryRawDocsToggle(narrative);
+    if (!bible || !bible.buckets) {
+      return `
+        <div class="card">
+          <div style="font-weight:700;margin-bottom:6px;">7-Bucket Story Bible Not Loaded</div>
+          <div class="muted small">Expected <code>story_bible_7buckets</code> in synced snapshot. Run <code>scripts/export_admin_snapshot.py</code> and sync <code>director.json</code>.</div>
+        </div>
+        ${rawDocsHtml}
+      `;
+    }
+
+    const order = Array.isArray(bible.bucket_order) && bible.bucket_order.length
+      ? bible.bucket_order
+      : ["overall", "game1", "game2", "game3", "game4", "game5", "game6"];
+    const activeKey = bible.buckets[state.storyBucket] ? state.storyBucket : order[0];
+    const b = bible.buckets[activeKey];
+
+    const pillBarHtml = `
+      <div class="story-bucket-bar" role="tablist" aria-label="7-Bucket Story Bible Navigation">
+        ${order.map((key) => {
+          const label = STORY_BUCKET_LABELS[key] || bible.buckets[key]?.label || bible.buckets[key]?.title || key;
+          return `<button type="button" class="story-bucket-pill ${activeKey === key ? "active" : ""}" data-story-bucket="${esc(key)}">${esc(label)}</button>`;
+        }).join("")}
+      </div>
+    `;
+
+    let bucketBodyHtml = "";
+    if (activeKey === "overall") {
+      const pillars = b.story_pillars || [];
+      const progression = b.six_game_progression || [];
+      const portraitStd = b.universal_visual_and_portrait_standard || {};
+      const guardrails = b.never_say_and_spoiler_guardrails || {};
+      const cast = b.core_recurring_cast || [];
+      const motifs = b.recurring_series_motifs || [];
+      const arcs = b.character_arcs_across_series || {};
+      const precedence = bible.canon_precedence || [];
+
+      bucketBodyHtml = `
+        <div class="story-hero-card">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+            <div>
+              <span class="pill pill-amber">Bucket 0 · Overall Series Canon</span>
+              <h2 style="margin:8px 0 4px;font-size:20px;">${esc(b.title || "Overall Series")}</h2>
+            </div>
+            ${precedence.length ? `
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <span class="muted small">Canon Precedence:</span>
+                ${precedence.map((p) => `<span class="pill pill-muted">${esc(p)}</span>`).join("")}
+              </div>
+            ` : ""}
+          </div>
+          <div class="story-logline">
+            <strong style="color:var(--amber);">Series Logline:</strong> ${esc(b.series_logline || "")}
+          </div>
+          <div class="grid-2">
+            ${pillars.map((p) => `<div class="story-pillar-box">${esc(p)}</div>`).join("")}
+          </div>
+        </div>
+
+        <div class="section-header" style="margin-top:8px;">
+          <h2>6-Game Arc Progression</h2>
+          <span class="muted small">Click any game card to jump directly into its story bucket</span>
+        </div>
+        <div class="story-arc-grid">
+          ${progression.map((g, idx) => {
+            const gameMeta = getGameBucketMeta(g.game, overview);
+            const stylePill = VISUAL_STYLE_PILLS[g.game] || g.visual_style || "";
+            return `
+              <button type="button" class="story-arc-card" data-jump-bucket="${esc(g.game)}">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;width:100%;">
+                  <span class="pill pill-amber">Game ${idx + 1}</span>
+                  <span class="pill ${gameMeta.pillClass}">${esc(gameMeta.statusLabel)}</span>
+                </div>
+                <div style="font-weight:700;font-size:15px;color:var(--text);">${esc(g.title)}</div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                  <span class="pill pill-blue">${esc(stylePill)}</span>
+                  <span class="muted small">${esc(g.genre)}</span>
+                </div>
+                <div class="small muted" style="line-height:1.5;">${esc(g.story_job)}</div>
+                <div class="small" style="color:var(--amber);font-weight:600;margin-top:auto;">Open Game ${idx + 1} Bucket →</div>
+              </button>
+            `;
+          }).join("")}
+        </div>
+
+        <div class="story-portrait-callout">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="pill pill-blue">${esc(portraitStd.rule_status || "LOCKED")} STANDARD</span>
+              <h3 style="margin:0;font-size:16px;">Universal Off-Viewport Drawn Talking Portrait &amp; Lip-Sync Standard</h3>
+            </div>
+            <span class="muted small">Applies across all 6 games</span>
+          </div>
+          <div class="grid-2" style="margin-bottom:12px;">
+            <div class="story-subbox">
+              <div class="small" style="font-weight:700;color:var(--blue);margin-bottom:4px;">Drawn Over Base Canon 3D Model</div>
+              <div class="small" style="color:var(--text);line-height:1.5;">${esc(portraitStd.drawn_portrait_rule || "")}</div>
+            </div>
+            <div class="story-subbox">
+              <div class="small" style="font-weight:700;color:var(--amber);margin-bottom:4px;">Viseme Lip-Sync Architecture (Text Now · Voice Audio Later)</div>
+              <div class="small" style="color:var(--text);line-height:1.5;">${esc(portraitStd.lip_sync_architecture || "")}</div>
+            </div>
+          </div>
+          <div class="stage-grid-3">
+            ${(portraitStd.base_canon_3_stages || []).map((st) => `
+              <div class="stage-box small" style="color:var(--text-muted);">${formatColonPrefix(st)}</div>
+            `).join("")}
+          </div>
+          ${(portraitStd.story_delivery_props || []).length ? `
+            <div style="margin-top:12px;">
+              <div class="small" style="font-weight:700;margin-bottom:6px;">Story Delivery &amp; Prop Rules</div>
+              <ul class="story-list">
+                ${portraitStd.story_delivery_props.map((item) => `<li>${esc(item)}</li>`).join("")}
+              </ul>
+            </div>
+          ` : ""}
+        </div>
+
+        <div class="story-guardrails-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+            <h3 style="margin:0;font-size:16px;color:var(--red);">Never-Say &amp; Spoiler Guardrails</h3>
+            <span class="pill pill-red">Enforced Until Game 5 Climax</span>
+          </div>
+          <div style="margin-bottom:12px;">
+            <div class="small" style="font-weight:700;margin-bottom:6px;">Locked Kinship Words (Never Say Until Game 5)</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+              ${(guardrails.never_say_until_game5 || []).map((w) => `<span class="pill pill-red">${esc(w)}</span>`).join("")}
+            </div>
+            <div class="muted small">${esc(guardrails.never_say_scope_note || "")}</div>
+          </div>
+          <div style="margin-bottom:14px;">
+            <div class="small" style="font-weight:700;margin-bottom:6px;">Marketing Spoiler Ban (Never Show in Storefronts, Trailers, or Devlogs)</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              ${(guardrails.marketing_spoiler_ban || []).map((item) => `<span class="pill pill-amber">${esc(item)}</span>`).join("")}
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="story-subbox">
+              <div class="small" style="font-weight:700;color:var(--red);margin-bottom:6px;">World Secrets Never Stated Aloud</div>
+              <ul class="story-list">
+                ${(guardrails.world_secrets_never_stated_aloud || []).map((item) => `<li>${esc(item)}</li>`).join("")}
+              </ul>
+            </div>
+            <div class="story-subbox">
+              <div class="small" style="font-weight:700;color:var(--green);margin-bottom:6px;">Copy, Naming, &amp; Safety Rules (American English · Oxford Comma · Artifacts · Zero AI)</div>
+              <ul class="story-list">
+                ${(guardrails.player_facing_copy_and_safety_rules || []).map((item) => `<li>${esc(item)}</li>`).join("")}
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-2" style="margin-bottom:16px;">
+          <div class="card">
+            <h3 style="margin:0 0 12px;font-size:16px;">Core Recurring Cast (${cast.length})</h3>
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              ${cast.map((c) => `
+                <div class="story-subbox">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+                    <strong>${esc(c.name)}</strong>
+                    <span class="pill pill-blue">${esc(c.role)}</span>
+                  </div>
+                  <div class="small" style="color:var(--amber);margin-bottom:4px;">${esc(c.canon_specs)}</div>
+                  <div class="small muted">${esc(c.notes)}</div>
+                </div>
+              `).join("")}
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:16px;">
+            <div class="card">
+              <h3 style="margin:0 0 10px;font-size:16px;">Recurring Series Motifs (${motifs.length})</h3>
+              <ul class="story-list">
+                ${motifs.map((m) => `<li>${formatColonPrefix(m)}</li>`).join("")}
+              </ul>
+            </div>
+            <div class="card">
+              <h3 style="margin:0 0 10px;font-size:16px;">Character Arcs Across the Series</h3>
+              <div class="story-subbox">
+                <div class="small" style="font-weight:700;color:var(--amber);margin-bottom:6px;">Player ("The New Miner" / "Boss")</div>
+                <ul class="story-list">
+                  ${(arcs.player_arc || []).map((step) => `<li>${formatColonPrefix(step)}</li>`).join("")}
+                </ul>
+              </div>
+              <div class="story-subbox">
+                <div class="small" style="font-weight:700;color:var(--blue);margin-bottom:6px;">Tobin ("Old Tobin")</div>
+                <ul class="story-list">
+                  ${(arcs.tobin_arc || []).map((step) => `<li>${formatColonPrefix(step)}</li>`).join("")}
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    } else {
+      const gameMeta = getGameBucketMeta(activeKey, overview);
+      const num = b.bucket_number || "";
+      const stylePill = VISUAL_STYLE_PILLS[activeKey] || b.visual_ui_style || "";
+      const beats = b.story_beats || {};
+      const beatItems = [
+        ["1", "Opening Hook", beats.opening_hook, false],
+        ["2", "Middle Escalation", beats.middle_escalation, false],
+        ["3", "Climax & Ending", beats.climax_and_ending, false],
+        ["4", "Post-Game", beats.post_game, false],
+        ["5", "Emotional Core", beats.emotional_core, true],
+      ].filter(([, , val]) => Boolean(val));
+
+      const charInfo = b.characters_and_portraits || {};
+      let rosterHtml = "";
+      if (Array.isArray(charInfo.appearing)) {
+        rosterHtml = `
+          <ul class="story-list">
+            ${charInfo.appearing.map((ch) => `<li>${esc(ch)}</li>`).join("")}
+          </ul>
+        `;
+      } else {
+        const groups = [
+          ["Core & Weekly Visitor", charInfo.core_and_visitor],
+          ["Non-Romanceable Residents", charInfo.non_romanceable_residents],
+          ["Romanceable Adult Residents", charInfo.romanceable_adult_residents],
+          ["Extras & Animals", charInfo.extras_and_animals],
+        ].filter(([, arr]) => Array.isArray(arr) && arr.length > 0);
+        rosterHtml = `
+          ${charInfo.total_roster_count ? `<div style="margin-bottom:10px;"><span class="pill pill-blue">Total Roster: ${esc(charInfo.total_roster_count)} Characters</span></div>` : ""}
+          ${groups.map(([title, arr]) => `
+            <div class="story-subbox">
+              <div class="small" style="font-weight:700;color:var(--amber);margin-bottom:6px;">${esc(title)} (${arr.length})</div>
+              <ul class="story-list">
+                ${arr.map((item) => `<li>${esc(item)}</li>`).join("")}
+              </ul>
+            </div>
+          `).join("")}
+        `;
+      }
+
+      const reveals = b.reveals_and_foreshadowing || null;
+      const payoffs = b.payoffs_and_finale_resolution || null;
+      const nextBucketKey = num && Number(num) < 6 ? `game${Number(num) + 1}` : "";
+      const embargoNote = Number(num) < 5
+        ? "Pre-Game-5 Never-Say embargo ACTIVE (no kin/father/dad words linking player & Ezra)."
+        : Number(num) === 5
+          ? "Never-Say embargo LIFTS at Game 5 climax when Ezra's family record reveals the truth."
+          : "Series Finale: Never-Say embargo lifted; all 5 games' threads converge.";
+
+      bucketBodyHtml = `
+        <div class="story-hero-card">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+            <div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+                <span class="pill pill-amber">Bucket ${esc(num)} of 6</span>
+                <span class="pill ${gameMeta.pillClass}">${esc(gameMeta.statusLabel)}</span>
+                <span class="pill pill-blue">Visual / UI: ${esc(stylePill)}</span>
+                <span class="pill pill-muted">${esc(b.genre || "")}</span>
+              </div>
+              <h2 style="margin:0 0 6px;font-size:20px;">${esc(b.title || "")}</h2>
+            </div>
+            <button type="button" class="btn btn-sm" data-jump-bucket="overall">← Overall Series Standards</button>
+          </div>
+          <div class="small muted" style="line-height:1.55;margin-bottom:10px;">
+            <strong style="color:var(--text);">Visual &amp; UI Direction (${esc(b.visual_ui_style || stylePill)}):</strong> ${esc(b.visual_ui_notes || "")}
+          </div>
+          <div class="story-canon-call">
+            <strong style="color:var(--blue);">Overall Series Alignment:</strong>
+            <span>Locked to the 3-stage Base Canon 3D pipeline &amp; Off-Viewport Drawn Portrait + Viseme Lip-Sync Standard. ${esc(embargoNote)}</span>
+          </div>
+        </div>
+
+        <div class="grid-2" style="align-items:start;">
+          <div style="display:flex;flex-direction:column;gap:16px;">
+            <div class="card">
+              <h3 style="margin:0 0 12px;font-size:16px;">Story Beats</h3>
+              <div class="story-beats-timeline">
+                ${beatItems.map(([n, label, text, isCore]) => `
+                  <div class="story-beat-card ${isCore ? "is-core" : ""}">
+                    <div class="story-beat-num">${esc(n)}</div>
+                    <div>
+                      <div class="small" style="font-weight:700;color:${isCore ? "var(--amber)" : "var(--text)"};margin-bottom:3px;">${esc(label)}</div>
+                      <div class="small" style="color:var(--text-muted);line-height:1.55;">${esc(text)}</div>
+                    </div>
+                  </div>
+                `).join("")}
+              </div>
+            </div>
+
+            <div class="card">
+              <h3 style="margin:0 0 10px;font-size:16px;">Characters &amp; Off-Viewport Lip-Sync Portrait Needs</h3>
+              <div class="story-canon-call" style="margin-bottom:12px;">
+                <strong style="color:var(--blue);">Off-Viewport Portrait &amp; Lip-Sync Rule:</strong>
+                <span>${esc(charInfo.portrait_and_lipsync_needs || "")}</span>
+              </div>
+              ${rosterHtml}
+            </div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:16px;">
+            <div class="card">
+              <h3 style="margin:0 0 12px;font-size:16px;">${payoffs ? "Finale Payoffs &amp; Series Thread Resolution" : "Key Reveals, Foreshadowing, &amp; Handoff to Next Game"}</h3>
+              ${reveals ? `
+                <div class="story-subbox">
+                  <div class="small" style="font-weight:700;color:var(--amber);margin-bottom:6px;">Key Reveals</div>
+                  <ul class="story-list">
+                    ${(reveals.key_reveals || []).map((item) => `<li>${esc(item)}</li>`).join("")}
+                  </ul>
+                </div>
+                <div class="story-subbox">
+                  <div class="small" style="font-weight:700;color:var(--blue);margin-bottom:6px;">Ezra Fragments &amp; Foreshadowing Planted</div>
+                  <ul class="story-list">
+                    ${(reveals.ezra_fragments_planted || []).map((item) => `<li>${esc(item)}</li>`).join("")}
+                  </ul>
+                </div>
+              ` : ""}
+              ${payoffs ? `
+                <div class="story-subbox">
+                  <div class="small" style="font-weight:700;color:var(--green);margin-bottom:6px;">Series Threads Resolved</div>
+                  <ul class="story-list">
+                    ${(payoffs.series_threads_resolved || []).map((item) => `<li>${esc(item)}</li>`).join("")}
+                  </ul>
+                </div>
+              ` : ""}
+              ${b.connection_to_next_game ? `
+                <div class="story-handoff-box">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;">
+                    <strong class="small" style="color:var(--green);">Handoff to Game ${Number(num) + 1}</strong>
+                    ${nextBucketKey ? `<button type="button" class="btn btn-sm" data-jump-bucket="${esc(nextBucketKey)}">Jump to Game ${Number(num) + 1} →</button>` : ""}
+                  </div>
+                  <div class="small" style="color:var(--text);line-height:1.5;">${esc(b.connection_to_next_game)}</div>
+                </div>
+              ` : ""}
+            </div>
+
+            <div class="card">
+              <h3 style="margin:0 0 10px;font-size:16px;">Unique Asset / UI Differences vs. Overall Canon</h3>
+              <ul class="story-list">
+                ${(b.unique_differences_vs_overall || []).map((item) => `<li>${esc(item)}</li>`).join("")}
+              </ul>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    return pillBarHtml + bucketBodyHtml + rawDocsHtml;
+  }
+
+  function bindStoryBibleDashboardEvents(container, rerender) {
+    container.querySelectorAll("[data-story-bucket], [data-jump-bucket]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.getAttribute("data-story-bucket") || btn.getAttribute("data-jump-bucket");
+        if (key) {
+          state.storyBucket = key;
+          rerender();
+        }
+      });
+    });
+
+    const detailsEl = container.querySelector("#story-raw-docs-details");
+    detailsEl?.addEventListener("toggle", () => {
+      state.storyRawDocsOpen = Boolean(detailsEl.open);
+    });
+
+    container.querySelector("#toggle-story-raw-spoilers")?.addEventListener("click", () => {
+      state.spoilerRevealed = !state.spoilerRevealed;
+      state.storyRawDocsOpen = true;
+      rerender();
+    });
+  }
+
   function renderCanon() {
     const container = $("#tab-canon");
     if (!container) return;
@@ -724,7 +1185,7 @@
           6-Game Series Arc &amp; Spoiler Veil
         </button>
         <button type="button" class="subtab-btn ${state.canonSubtab === "bible" ? "active" : ""}" data-sub="bible">
-          Story &amp; Series Bible
+          Story &amp; Series Bible + Never-Say List
         </button>
       </div>
     `;
@@ -866,34 +1327,7 @@
         <div class="grid-3">${futureArcHtml}</div>
       `;
     } else {
-      const renderSections = (sections) =>
-        (sections || []).map((s) => `
-          <div class="card" style="margin-bottom:12px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-              <h3 style="margin:0;font-size:15px;">${esc(s.title)}</h3>
-              ${s.has_spoilers ? `<span class="pill pill-red">Contains Spoilers</span>` : `<span class="pill pill-green">Safe Overview</span>`}
-            </div>
-            <pre class="small ${s.has_spoilers && !state.spoilerRevealed ? "spoiler-hidden" : ""}" style="white-space:pre-wrap;font-family:inherit;margin:0;color:var(--text-muted);">${esc(s.body)}</pre>
-          </div>
-        `).join("");
-
-      bodyHtml = `
-        <div style="display:flex;justify-content:flex-end;margin-bottom:12px;">
-          <button type="button" id="toggle-canon-spoilers" class="btn ${state.spoilerRevealed ? "btn-danger" : "btn-primary"}">
-            ${state.spoilerRevealed ? "Hide Story Spoilers" : "Reveal Story Spoilers"}
-          </button>
-        </div>
-        <div class="grid-2">
-          <div>
-            <h3 style="margin:0 0 10px;">STORY.md</h3>
-            ${renderSections(narrative.story_sections)}
-          </div>
-          <div>
-            <h3 style="margin:0 0 10px;">SERIES-bible.md</h3>
-            ${renderSections(narrative.bible_sections)}
-          </div>
-        </div>
-      `;
+      bodyHtml = renderStoryBibleDashboardHtml(canon.story_bible_7buckets, narrative, state.director.overview);
     }
 
     container.innerHTML = bannerHtml + pendingBannerHtml + subtabs + bodyHtml;
@@ -932,6 +1366,10 @@
       state.spoilerRevealed = !state.spoilerRevealed;
       renderCanon();
     });
+
+    if (state.canonSubtab === "bible") {
+      bindStoryBibleDashboardEvents(container, renderCanon);
+    }
 
     if (state.canonSubtab === "pipeline" && charCount > 0) {
       const drawPipeline = () => {
