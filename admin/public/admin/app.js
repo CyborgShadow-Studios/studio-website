@@ -1282,10 +1282,10 @@
       return;
     }
 
-    const scenes = view.story_sequence || view.scene_art || [];
+    const scenes = view.story_sequence_game1 || view.story_sequence || view.scene_art || [];
     const cast = view.cast || view.characters || [];
-    const bible = view.story_bible_7buckets || null;
-    const continuity = view.diary_continuity || { closed: 17, total: 17, status: "17/17 Closed" };
+    const bible = view.story_bible_7buckets || view.story_bible || null;
+    const continuity = view.diary_continuity || view.continuity || { closed: 17, total: 17, status: "17/17 Closed" };
 
     panel.innerHTML = `
       <div class="section-head">
@@ -1329,33 +1329,48 @@
 
       <div class="section-head">
         <h2>Cast &amp; Creatures (${cast.length})</h2>
-        <span class="small muted">Stage 1 · 2 · 3</span>
+        <span class="small muted">Tap S1 · S2 · S3 to inspect</span>
       </div>
       <div class="cast-grid">
         ${cast
           .map((ch) => {
-            const tid = String(ch.target_id || `cast:${ch.id}`);
-            const latest = getLatestCommandFor(tid, new Set(["APPROVE", "REQUEST_CHANGES", "COMMENT"]));
+            const stages = getCastStages(ch);
+            const s1State = resolveStageState(ch.id, "s1", stages.s1.status);
+            const s2State = resolveStageState(ch.id, "s2", stages.s2.status);
+            const s3State = resolveStageState(ch.id, "s3", stages.s3.status);
+            const animCount = (stages.s3.animations || []).length;
+            const defaultStage = animCount > 0 ? "s3" : stages.s2.image_url ? "s2" : "s1";
+            const anySync = s1State.cmd || s2State.cmd || s3State.cmd;
             return `
-              <button type="button" class="cast-card" data-inspect-world-cast="${esc(tid)}">
-                <div class="cast-img-wrap">
-                  ${
-                    ch.thumb_url
-                      ? `<img src="${esc(ch.thumb_url)}" alt="${esc(ch.name)}" loading="lazy" />`
-                      : `<div class="review-thumb-fallback"><span class="small muted">${esc(ch.name)}</span></div>`
-                  }
-                </div>
+              <article class="cast-card" data-cast-card="${esc(ch.id)}">
+                <button type="button" class="cast-card-head" data-inspect-world-cast="${esc(ch.id)}" data-stage="${esc(defaultStage)}">
+                  <div class="cast-img-wrap">
+                    ${
+                      ch.thumb_url
+                        ? `<img src="${esc(ch.thumb_url)}" alt="${esc(ch.name)}" loading="lazy" />`
+                        : `<div class="review-thumb-fallback"><span class="small muted">${esc(ch.name)}</span></div>`
+                    }
+                  </div>
+                </button>
                 <div class="cast-meta">
-                  <div style="font-weight:750;font-size:14px;">${esc(ch.name)}</div>
-                  <div class="small muted">${esc(ch.target_height || ch.role || "")}</div>
-                  <div class="pill-row">
-                    <span class="pill pill-${esc(ch.stage1_tone || "muted")}">S1</span>
-                    <span class="pill pill-${esc(ch.stage2_tone || "muted")}">S2</span>
-                    <span class="pill pill-${esc(ch.stage3_tone || "muted")}">S3</span>
-                    ${latest ? renderSyncStatusBadge(latest.sync_state) : ""}
+                  <button type="button" class="cast-card-head" data-inspect-world-cast="${esc(ch.id)}" data-stage="${esc(defaultStage)}">
+                    <div style="font-weight:750;font-size:14px;">${esc(ch.name)}</div>
+                    <div class="small muted">${esc(ch.height || ch.target_height || ch.role || "")}</div>
+                  </button>
+                  ${anySync ? `<div class="pill-row">${renderSyncStatusBadge(anySync.sync_state)}</div>` : ""}
+                  <div class="cast-stage-cta-row">
+                    <button type="button" class="stage-cta stage-cta-${esc(s1State.tone)}" data-inspect-world-cast="${esc(ch.id)}" data-stage="s1" aria-label="${esc(ch.name)} Stage 1 Concept">
+                      <span>S1</span><span class="stage-chev" aria-hidden="true">›</span>
+                    </button>
+                    <button type="button" class="stage-cta stage-cta-${esc(s2State.tone)}" data-inspect-world-cast="${esc(ch.id)}" data-stage="s2" aria-label="${esc(ch.name)} Stage 2 3D Model">
+                      <span>S2</span><span class="stage-chev" aria-hidden="true">›</span>
+                    </button>
+                    <button type="button" class="stage-cta stage-cta-${esc(s3State.tone)}" data-inspect-world-cast="${esc(ch.id)}" data-stage="s3" aria-label="${esc(ch.name)} Stage 3 Motion">
+                      <span>S3${animCount ? ` (${animCount})` : ""}</span><span class="stage-chev" aria-hidden="true">›</span>
+                    </button>
                   </div>
                 </div>
-              </button>
+              </article>
             `;
           })
           .join("")}
@@ -1822,27 +1837,470 @@
     `;
   }
 
-  /* ---- Full-Screen Pinch/Zoom Lightbox & Distraction-Free Reader ---- */
+  /* ---- Full-Screen Pinch/Zoom Lightbox, Reader & Character Stage Inspector ---- */
 
   const lbTransform = { scale: 1, tx: 0, ty: 0, pointers: new Map(), startDist: 0, startScale: 1, lastTap: 0 };
+  const castTransform = { scale: 1, tx: 0, ty: 0, pointers: new Map(), startDist: 0, startScale: 1, lastTap: 0 };
 
-  function applyLightboxTransform() {
-    const img = $("#lightbox-img");
-    const resetBtn = $("#lightbox-zoom-reset");
-    if (img) {
-      img.style.transform = `translate3d(${lbTransform.tx}px, ${lbTransform.ty}px, 0) scale(${lbTransform.scale})`;
+  function applyZoomTransform(tr, imgEl, resetBtnEl) {
+    if (imgEl) {
+      imgEl.style.transform = `translate3d(${tr.tx}px, ${tr.ty}px, 0) scale(${tr.scale})`;
     }
-    if (resetBtn) {
-      resetBtn.textContent = `${lbTransform.scale.toFixed(1).replace(/\.0$/, "")}x`;
+    if (resetBtnEl) {
+      resetBtnEl.textContent = `${tr.scale.toFixed(1).replace(/\.0$/, "")}x`;
     }
   }
 
+  function resetZoomTransform(tr, imgEl, resetBtnEl) {
+    tr.scale = 1;
+    tr.tx = 0;
+    tr.ty = 0;
+    tr.pointers.clear();
+    applyZoomTransform(tr, imgEl, resetBtnEl);
+  }
+
+  function applyLightboxTransform() {
+    applyZoomTransform(lbTransform, $("#lightbox-img"), $("#lightbox-zoom-reset"));
+  }
+
   function resetLightboxTransform() {
-    lbTransform.scale = 1;
-    lbTransform.tx = 0;
-    lbTransform.ty = 0;
-    lbTransform.pointers.clear();
-    applyLightboxTransform();
+    resetZoomTransform(lbTransform, $("#lightbox-img"), $("#lightbox-zoom-reset"));
+  }
+
+  function resetCastZoomTransform() {
+    resetZoomTransform(castTransform, $("#cast-zoom-img"), $("#cast-zoom-reset"));
+  }
+
+  function bindPinchZoomGestures(stageEl, getImgEl, getResetBtnEl, tr) {
+    if (!stageEl || stageEl.dataset.zoomBound === "1") return;
+    stageEl.dataset.zoomBound = "1";
+    const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+    stageEl.addEventListener("pointerdown", (e) => {
+      stageEl.setPointerCapture(e.pointerId);
+      tr.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (tr.pointers.size === 1) {
+        const now = Date.now();
+        if (now - tr.lastTap < 280) {
+          if (tr.scale > 1.2) resetZoomTransform(tr, getImgEl(), getResetBtnEl());
+          else {
+            tr.scale = 2.2;
+            applyZoomTransform(tr, getImgEl(), getResetBtnEl());
+          }
+        }
+        tr.lastTap = now;
+      } else if (tr.pointers.size === 2) {
+        const pts = Array.from(tr.pointers.values());
+        tr.startDist = dist(pts[0], pts[1]) || 1;
+        tr.startScale = tr.scale;
+      }
+    });
+
+    stageEl.addEventListener("pointermove", (e) => {
+      if (!tr.pointers.has(e.pointerId)) return;
+      const prev = tr.pointers.get(e.pointerId);
+      const next = { x: e.clientX, y: e.clientY };
+      tr.pointers.set(e.pointerId, next);
+
+      if (tr.pointers.size === 1 && tr.scale > 1) {
+        tr.tx += next.x - prev.x;
+        tr.ty += next.y - prev.y;
+        applyZoomTransform(tr, getImgEl(), getResetBtnEl());
+      } else if (tr.pointers.size === 2) {
+        const pts = Array.from(tr.pointers.values());
+        const d = dist(pts[0], pts[1]);
+        const ratio = d / (tr.startDist || 1);
+        tr.scale = Math.min(5, Math.max(1, tr.startScale * ratio));
+        if (tr.scale === 1) {
+          tr.tx = 0;
+          tr.ty = 0;
+        }
+        applyZoomTransform(tr, getImgEl(), getResetBtnEl());
+      }
+    });
+
+    const endPtr = (e) => {
+      tr.pointers.delete(e.pointerId);
+    };
+    stageEl.addEventListener("pointerup", endPtr);
+    stageEl.addEventListener("pointercancel", endPtr);
+
+    stageEl.addEventListener(
+      "wheel",
+      (e) => {
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.15 : 0.87;
+        tr.scale = Math.min(5, Math.max(1, tr.scale * factor));
+        if (tr.scale === 1) {
+          tr.tx = 0;
+          tr.ty = 0;
+        }
+        applyZoomTransform(tr, getImgEl(), getResetBtnEl());
+      },
+      { passive: false }
+    );
+  }
+
+  function stageStatusTone(status, fallbackTone = "muted") {
+    const st = String(status || "").toLowerCase();
+    if (st === "locked" || st === "approved" || st === "locked_canon") return "green";
+    if (st === "review" || st === "in_progress" || st === "needs_review" || st === "provisional_approved" || st === "needs_changes" || st === "needs_edit" || st === "amber") return "amber";
+    if (st === "queued" || st === "muted") return "muted";
+    return fallbackTone;
+  }
+
+  function stageStatusLabel(status) {
+    const st = String(status || "").toLowerCase();
+    if (st === "locked" || st === "approved" || st === "locked_canon") return "Locked";
+    if (st === "needs_changes" || st === "needs_edit") return "Changes Requested";
+    if (st === "review" || st === "in_progress" || st === "needs_review" || st === "provisional_approved") return "Review / In Progress";
+    return "Queued";
+  }
+
+  function getCastStages(ch) {
+    if (ch && ch.stages && ch.stages.s1 && ch.stages.s2 && ch.stages.s3) {
+      return ch.stages;
+    }
+    const s1Status = ch?.stage1_tone === "green" ? "locked" : ch?.stage1_tone === "amber" ? "review" : "queued";
+    const s2Status = ch?.stage2_tone === "green" ? "locked" : ch?.stage2_tone === "amber" ? "review" : "queued";
+    const s3Status = ch?.stage3_tone === "green" ? "locked" : ch?.stage3_tone === "amber" ? "review" : "queued";
+    return {
+      s1: {
+        status: s1Status,
+        title: "Stage 1 · A-Pose Concept",
+        image_url: ch?.thumb_url || "",
+        thumb_url: ch?.thumb_url || "",
+        note: ch?.pipeline_note || ch?.stage1_status || ch?.stage1 || "",
+      },
+      s2: {
+        status: s2Status,
+        title: "Stage 2 · 3D Model Base",
+        image_url: ch?.thumb_url || "",
+        thumb_url: ch?.thumb_url || "",
+        glb_name: "",
+        tris: null,
+        height_m: null,
+        audit: ch?.stage2_status || ch?.stage2 || "Pending",
+      },
+      s3: {
+        status: s3Status,
+        title: "Stage 3 · Rig & Locomotion",
+        rig_bones: null,
+        note: ch?.stage3_status || ch?.stage3 || "Stage 3 rigging & locomotion clips queued after lineup lock",
+        animations: [],
+      },
+    };
+  }
+
+  function resolveStageState(charId, stageKey, rawStatus) {
+    const targetId = `cast:${charId}:${stageKey}`;
+    const cmd = getLatestCommandFor(targetId, new Set(["APPROVE", "REQUEST_CHANGES", "COMMENT"]));
+    let status = String(rawStatus || "queued").toLowerCase();
+    let note = "";
+    if (cmd) {
+      if (cmd.type === "APPROVE") status = "locked";
+      else if (cmd.type === "REQUEST_CHANGES" || cmd.type === "COMMENT") {
+        status = "needs_changes";
+        note = String(cmd.payload?.note || "");
+      }
+    }
+    return {
+      targetId,
+      status,
+      tone: stageStatusTone(status),
+      label: stageStatusLabel(status),
+      cmd,
+      note,
+    };
+  }
+
+  function findWorldCast(charId) {
+    const cast = (state.views.world && (state.views.world.cast || state.views.world.characters)) || [];
+    return cast.find((c) => String(c.id) === String(charId) || String(c.target_id) === String(charId)) || null;
+  }
+
+  function pauseCastVideos() {
+    const modal = $("#cast-modal");
+    if (!modal) return;
+    for (const v of modal.querySelectorAll("video")) {
+      try {
+        v.pause();
+      } catch {
+        // Ignore pause errors
+      }
+    }
+  }
+
+  function openCastModal(charId, stageKey = "s1") {
+    const ch = findWorldCast(charId);
+    if (!ch) return;
+    const validStage = ["s1", "s2", "s3"].includes(stageKey) ? stageKey : "s1";
+    pauseCastVideos();
+    state.modal = {
+      kind: "cast",
+      charId: ch.id,
+      stage: validStage,
+      feedbackOpen: false,
+      openAnimFeedbackId: null,
+    };
+    renderCastModal();
+    $("#cast-modal").classList.remove("hidden");
+  }
+
+  function renderCastModal() {
+    if (!state.modal || state.modal.kind !== "cast") return;
+    const ch = findWorldCast(state.modal.charId);
+    if (!ch) {
+      closeModal();
+      return;
+    }
+
+    const stages = getCastStages(ch);
+    const stageKey = state.modal.stage;
+    const s1State = resolveStageState(ch.id, "s1", stages.s1.status);
+    const s2State = resolveStageState(ch.id, "s2", stages.s2.status);
+    const s3State = resolveStageState(ch.id, "s3", stages.s3.status);
+    const anims = Array.isArray(stages.s3.animations) ? stages.s3.animations : [];
+
+    $("#cast-modal-title").textContent = ch.name || ch.id;
+    $("#cast-modal-meta").innerHTML = `
+      ${ch.height || ch.target_height ? `<span class="pill pill-muted">${esc(ch.height || ch.target_height)}</span>` : ""}
+      ${ch.role ? `<span>${esc(ch.role)}</span>` : ""}
+      ${Array.isArray(ch.games) && ch.games.length ? `<span>· ${esc(ch.games.join(", "))}</span>` : ""}
+    `;
+
+    const zoomResetBtn = $("#cast-zoom-reset");
+    if (zoomResetBtn) {
+      const hasZoomImage =
+        (stageKey === "s1" && Boolean(stages.s1.image_url || stages.s1.thumb_url)) ||
+        (stageKey === "s2" && Boolean(stages.s2.image_url || stages.s2.thumb_url));
+      zoomResetBtn.classList.toggle("hidden", !hasZoomImage);
+    }
+
+    $("#cast-stage-switcher").innerHTML = `
+      <button type="button" class="stage-seg-btn ${stageKey === "s1" ? "active" : ""}" data-cast-stage="s1" role="tab" aria-selected="${stageKey === "s1"}">
+        <span class="stage-dot stage-dot-${esc(s1State.tone)}"></span>
+        <span>S1 Concept</span>
+      </button>
+      <button type="button" class="stage-seg-btn ${stageKey === "s2" ? "active" : ""}" data-cast-stage="s2" role="tab" aria-selected="${stageKey === "s2"}">
+        <span class="stage-dot stage-dot-${esc(s2State.tone)}"></span>
+        <span>S2 3D Model</span>
+      </button>
+      <button type="button" class="stage-seg-btn ${stageKey === "s3" ? "active" : ""}" data-cast-stage="s3" role="tab" aria-selected="${stageKey === "s3"}">
+        <span class="stage-dot stage-dot-${esc(s3State.tone)}"></span>
+        <span>S3 Motion (${anims.length})</span>
+      </button>
+    `;
+
+    const bodyEl = $("#cast-modal-body");
+    if (stageKey === "s1" || stageKey === "s2") {
+      const stageData = stages[stageKey];
+      const stState = stageKey === "s1" ? s1State : s2State;
+      const imgUrl = stageData.image_url || stageData.thumb_url || "";
+      const pillTone = stState.tone === "green" ? "pill-green" : stState.tone === "amber" ? "pill-amber" : "pill-muted";
+
+      const infoContent =
+        stageKey === "s1"
+          ? `
+            <div class="pill-row">
+              <span class="pill ${pillTone}">${esc(stState.label)}</span>
+              <span class="small muted">${esc(stageData.title || "Stage 1 · A-Pose Concept")}</span>
+              ${stState.cmd ? renderSyncStatusBadge(stState.cmd.sync_state) : ""}
+            </div>
+            ${stageData.note ? `<div class="small muted">${esc(stageData.note)}</div>` : ""}
+            ${stState.note ? `<div class="small" style="color:var(--amber-bright);">Your Note: ${esc(stState.note)}</div>` : ""}
+          `
+          : `
+            <div class="pill-row">
+              <span class="pill ${pillTone}">${esc(stState.label)}</span>
+              <span class="small muted">${esc(stageData.title || "Stage 2 · 3D Model Base")}</span>
+              ${stState.cmd ? renderSyncStatusBadge(stState.cmd.sync_state) : ""}
+            </div>
+            <div class="spec-strip">
+              <div class="spec-cell">
+                <span class="spec-label">Model</span>
+                <span class="spec-val mono">${esc(stageData.glb_name || "Pending")}</span>
+              </div>
+              <div class="spec-cell">
+                <span class="spec-label">Tris</span>
+                <span class="spec-val mono">${stageData.tris != null ? esc(Number(stageData.tris).toLocaleString()) : "—"}</span>
+              </div>
+              <div class="spec-cell">
+                <span class="spec-label">Height</span>
+                <span class="spec-val mono">${stageData.height_m != null ? esc(`${stageData.height_m} m`) : esc(ch.height || ch.target_height || "—")}</span>
+              </div>
+              <div class="spec-cell">
+                <span class="spec-label">Mesh Audit</span>
+                <span class="spec-val">${esc(stageData.audit || "Pending")}</span>
+              </div>
+            </div>
+            ${stState.note ? `<div class="small" style="color:var(--amber-bright);">Your Note: ${esc(stState.note)}</div>` : ""}
+          `;
+
+      bodyEl.innerHTML = `
+        <div class="lightbox-stage" id="cast-zoom-stage">
+          ${
+            imgUrl
+              ? `<img id="cast-zoom-img" class="lightbox-img" src="${esc(imgUrl)}" alt="${esc(ch.name)} ${esc(stageKey.toUpperCase())}" draggable="false" />`
+              : `<div class="review-thumb-fallback">
+                   <span class="pill pill-amber">${esc(stageKey.toUpperCase())}</span>
+                   <strong>No turnaround image emitted yet</strong>
+                   <span class="small muted">${esc(stageData.audit || stageData.note || "Asset inspection pending")}</span>
+                 </div>`
+          }
+        </div>
+        <div class="cast-stage-info-bar">${infoContent}</div>
+      `;
+
+      resetCastZoomTransform();
+      if (imgUrl) {
+        bindPinchZoomGestures(
+          $("#cast-zoom-stage"),
+          () => $("#cast-zoom-img"),
+          () => $("#cast-zoom-reset"),
+          castTransform
+        );
+      }
+    } else {
+      const rigBonesLabel = stages.s3.rig_bones != null ? `${stages.s3.rig_bones} bones` : "Rig pending";
+      const pillTone = s3State.tone === "green" ? "pill-green" : s3State.tone === "amber" ? "pill-amber" : "pill-muted";
+      const priorityTargetTitle = `Prioritize Stage 3 Rigging: ${ch.name}`;
+      const latestPin = getLatestCommandByType("PIN_PRIORITY");
+      const isPinnedForChar = latestPin && String(latestPin.payload?.title || "") === priorityTargetTitle;
+
+      bodyEl.innerHTML = `
+        <div class="cast-s3-scroll">
+          <div class="list-item">
+            <div class="list-item-row">
+              <div class="pill-row">
+                <span class="pill ${pillTone}">${esc(s3State.label)}</span>
+                <span class="pill pill-blue mono">${esc(rigBonesLabel)}</span>
+              </div>
+              <span class="small muted">${anims.length} clip${anims.length === 1 ? "" : "s"}</span>
+            </div>
+            <div class="small muted">${esc(stages.s3.note || "Stage 3 Motion Mini-Gallery")}</div>
+          </div>
+          ${
+            anims.length
+              ? anims
+                  .map((anim) => {
+                    const clipTargetId = `cast:${ch.id}:s3:${anim.id}`;
+                    const clipCmd = getLatestCommandFor(clipTargetId, new Set(["APPROVE", "REQUEST_CHANGES", "COMMENT"]));
+                    const clipStatus = clipCmd
+                      ? clipCmd.type === "APPROVE"
+                        ? "locked"
+                        : "needs_changes"
+                      : String(anim.status || "review").toLowerCase();
+                    const clipTone = stageStatusTone(clipStatus);
+                    const clipBadgeCls = clipTone === "green" ? "pill-green" : clipTone === "amber" ? "pill-amber" : "pill-muted";
+                    const clipNote = clipCmd && clipCmd.payload?.note ? String(clipCmd.payload.note) : "";
+                    const fbOpen = state.modal.openAnimFeedbackId === anim.id;
+                    const draftVal = getDraft(clipTargetId);
+                    const durText = anim.duration_s != null ? `${anim.duration_s}s` : "Unity FBX Clip";
+                    return `
+                      <article class="anim-card">
+                        ${
+                          anim.video_url
+                            ? `<video class="anim-video" controls playsinline loop preload="metadata" ${
+                                anim.poster_url ? `poster="${esc(anim.poster_url)}"` : ""
+                              } src="${esc(anim.video_url)}"></video>`
+                            : `<div class="review-thumb-fallback" style="min-height:110px;">
+                                 <span class="pill pill-blue">Plumbed FBX Clip</span>
+                                 <strong style="color:var(--text);font-size:14px;">${esc(anim.name)}</strong>
+                               </div>`
+                        }
+                        <div class="anim-card-body">
+                          <div class="list-item-row">
+                            <strong style="font-size:15px;">${esc(anim.name)}</strong>
+                            <div class="pill-row">
+                              <span class="pill ${clipBadgeCls}">${esc(stageStatusLabel(clipStatus))}</span>
+                              ${clipCmd ? renderSyncStatusBadge(clipCmd.sync_state) : ""}
+                            </div>
+                          </div>
+                          <div class="pill-row">
+                            <span class="pill pill-muted mono">${esc(durText)}</span>
+                            <span class="pill pill-muted mono">${esc(rigBonesLabel)}</span>
+                          </div>
+                          ${anim.notes ? `<div class="small muted">${esc(anim.notes)}</div>` : ""}
+                          ${clipNote ? `<div class="small" style="color:var(--amber-bright);">Your Note: ${esc(clipNote)}</div>` : ""}
+                          <div class="btn-row-2">
+                            <button type="button" class="btn btn-sm btn-green" data-cast-anim-approve="${esc(anim.id)}">Approve</button>
+                            <button type="button" class="btn btn-sm ${fbOpen ? "btn-amber" : "btn-red"}" data-cast-anim-flag="${esc(anim.id)}">Request Changes</button>
+                          </div>
+                          ${
+                            fbOpen
+                              ? `<div class="feedback-drawer">
+                                   <textarea placeholder="Describe motion/audio adjustment (auto-saved)…" data-draft-id="${esc(clipTargetId)}">${esc(draftVal)}</textarea>
+                                   <button type="button" class="btn btn-sm btn-red" data-cast-anim-send="${esc(anim.id)}">Send Back Changes</button>
+                                 </div>`
+                              : ""
+                          }
+                        </div>
+                      </article>
+                    `;
+                  })
+                  .join("")
+              : `
+                <div class="cast-s3-empty">
+                  <span class="pill pill-muted">Stage 3 Queued</span>
+                  <strong style="font-size:16px;">No Stage 3 animations plumbed yet</strong>
+                  <div class="small muted">${esc(stages.s3.note || "Stage 3 rigging & locomotion clips queued after lineup lock")}</div>
+                  ${
+                    isPinnedForChar
+                      ? `<div class="pill-row">${renderSyncStatusBadge(latestPin.sync_state)}<span class="pill pill-amber">Prioritized on Studio Pulse</span></div>`
+                      : ""
+                  }
+                  <button type="button" class="btn btn-amber" id="cast-prioritize-s3-btn">Prioritize Stage 3 Rigging</button>
+                </div>
+              `
+          }
+        </div>
+      `;
+    }
+
+    renderCastModalFooter();
+  }
+
+  function renderCastModalFooter() {
+    if (!state.modal || state.modal.kind !== "cast") return;
+    const footer = $("#cast-modal-footer");
+    if (!footer) return;
+    const ch = findWorldCast(state.modal.charId);
+    if (!ch) return;
+    const stageKey = state.modal.stage;
+
+    if (stageKey === "s3") {
+      footer.innerHTML = `
+        <div class="btn-row">
+          <button type="button" class="btn" style="flex:1;" id="cast-modal-footer-close">Close</button>
+        </div>
+      `;
+      return;
+    }
+
+    const targetId = `cast:${ch.id}:${stageKey}`;
+    const latest = getLatestCommandFor(targetId, new Set(["APPROVE", "REQUEST_CHANGES", "COMMENT"]));
+    const draft = getDraft(targetId);
+    const fbOpen = state.modal.feedbackOpen;
+
+    footer.innerHTML = `
+      ${
+        fbOpen
+          ? `<div class="feedback-drawer">
+               <textarea id="cast-feedback-input" placeholder="Describe ${esc(stageKey.toUpperCase())} adjustment (auto-saved)…" data-draft-id="${esc(targetId)}">${esc(draft)}</textarea>
+               <button type="button" class="btn btn-red" id="cast-send-back-btn">Send Back Changes</button>
+             </div>`
+          : ""
+      }
+      <div class="btn-row-3">
+        <button type="button" class="btn" id="cast-modal-footer-close">Close</button>
+        <button type="button" class="btn btn-green" id="cast-approve-btn">Approve</button>
+        <button type="button" class="btn ${fbOpen ? "btn-amber" : "btn-red"}" id="cast-flag-btn">
+          ${latest ? "Update Note" : "Request Changes"}
+        </button>
+      </div>
+      ${latest ? `<div class="pill-row" style="justify-content:center;">${renderSyncStatusBadge(latest.sync_state)}</div>` : ""}
+    `;
   }
 
   function openLightboxModal({ targetId, targetType = "asset", title, subtitle, thumbUrl, spoilerClass }) {
@@ -2043,12 +2501,16 @@
     if (!state.modal) return;
     if (state.modal.kind === "lightbox") renderLightboxFooter();
     else if (state.modal.kind === "reader") renderReaderFooter();
+    else if (state.modal.kind === "cast") renderCastModal();
   }
 
   function closeModal() {
+    pauseCastVideos();
     state.modal = null;
     $("#lightbox-modal").classList.add("hidden");
     $("#reader-modal").classList.add("hidden");
+    const castModal = $("#cast-modal");
+    if (castModal) castModal.classList.add("hidden");
     if (state.dirtyTabs.has(state.tab)) {
       renderTabIfSafe(state.tab);
     }
@@ -2148,16 +2610,16 @@
       const worldScene = ev.target.closest("[data-inspect-world-scene]");
       if (worldScene) {
         const tid = worldScene.dataset.inspectWorldScene;
-        const scenes = (state.views.world && (state.views.world.story_sequence || state.views.world.scene_art)) || [];
+        const scenes = (state.views.world && (state.views.world.story_sequence_game1 || state.views.world.story_sequence || state.views.world.scene_art)) || [];
         const sc = scenes.find((s, i) => String(s.target_id || s.id || `asset:${s.repo_path || s.filename || i}`) === tid);
         if (sc) {
           openLightboxModal({
             targetId: tid,
             targetType: "asset",
-            title: sc.title || sc.filename || "Story Scene",
+            title: sc.beat_label || sc.title || sc.filename || "Story Scene",
             subtitle: sc.subtitle || sc.repo_path || "",
-            thumbUrl: sc.thumb_url || "",
-            spoilerClass: sc.is_spoiler ? "Internal" : "Window A",
+            thumbUrl: sc.full_url || sc.thumb_url || "",
+            spoilerClass: sc.is_spoiler || String(sc.spoiler_class || "").includes("internal") ? "Internal" : "Window A",
           });
         }
         return;
@@ -2165,19 +2627,126 @@
 
       const worldCast = ev.target.closest("[data-inspect-world-cast]");
       if (worldCast) {
-        const tid = worldCast.dataset.inspectWorldCast;
-        const cast = (state.views.world && (state.views.world.cast || state.views.world.characters)) || [];
-        const ch = cast.find((c) => String(c.target_id || `cast:${c.id}`) === tid);
-        if (ch) {
-          openLightboxModal({
-            targetId: tid,
-            targetType: "character",
-            title: ch.name,
-            subtitle: `${ch.target_height || ""} · S1: ${ch.stage1_status || ""} · S2: ${ch.stage2_status || ""}`,
-            thumbUrl: ch.thumb_url || "",
-            spoilerClass: "Internal",
-          });
+        const cid = worldCast.dataset.inspectWorldCast;
+        const stg = worldCast.dataset.stage || "s1";
+        openCastModal(cid, stg);
+        return;
+      }
+
+      // Character Stage Inspector Modal controls
+      const castStageBtn = ev.target.closest("[data-cast-stage]");
+      if (castStageBtn && state.modal?.kind === "cast") {
+        const nextStage = castStageBtn.dataset.castStage;
+        if (nextStage && nextStage !== state.modal.stage) {
+          pauseCastVideos();
+          state.modal.stage = nextStage;
+          state.modal.feedbackOpen = false;
+          state.modal.openAnimFeedbackId = null;
+          renderCastModal();
         }
+        return;
+      }
+
+      if (ev.target.closest("#cast-modal-close") || ev.target.closest("#cast-modal-footer-close")) {
+        closeModal();
+        return;
+      }
+      if (ev.target.closest("#cast-zoom-reset")) {
+        resetCastZoomTransform();
+        return;
+      }
+      if (ev.target.closest("#cast-approve-btn") && state.modal?.kind === "cast") {
+        const targetId = `cast:${state.modal.charId}:${state.modal.stage}`;
+        submitCommand({
+          type: "APPROVE",
+          target_id: targetId,
+          target_version: "v1",
+          payload: { decision: "approved", target_type: "character_stage", character_id: state.modal.charId, stage: state.modal.stage },
+        });
+        return;
+      }
+      if (ev.target.closest("#cast-flag-btn") && state.modal?.kind === "cast") {
+        state.modal.feedbackOpen = !state.modal.feedbackOpen;
+        renderCastModalFooter();
+        return;
+      }
+      if (ev.target.closest("#cast-send-back-btn") && state.modal?.kind === "cast") {
+        const targetId = `cast:${state.modal.charId}:${state.modal.stage}`;
+        const ta = $("#cast-feedback-input");
+        const note = (ta ? ta.value : getDraft(targetId)).trim();
+        if (!note) {
+          showToast("Write a brief note before sending back");
+          if (ta) ta.focus();
+          return;
+        }
+        state.modal.feedbackOpen = false;
+        submitCommand({
+          type: "REQUEST_CHANGES",
+          target_id: targetId,
+          target_version: "v1",
+          payload: { note, target_type: "character_stage", character_id: state.modal.charId, stage: state.modal.stage },
+          clearDraftId: targetId,
+        });
+        return;
+      }
+
+      const animApproveBtn = ev.target.closest("[data-cast-anim-approve]");
+      if (animApproveBtn && state.modal?.kind === "cast") {
+        const animId = animApproveBtn.dataset.castAnimApprove;
+        submitCommand({
+          type: "APPROVE",
+          target_id: `cast:${state.modal.charId}:s3:${animId}`,
+          target_version: "v1",
+          payload: { decision: "approved", target_type: "animation_clip", character_id: state.modal.charId, clip_id: animId },
+        });
+        return;
+      }
+
+      const animFlagBtn = ev.target.closest("[data-cast-anim-flag]");
+      if (animFlagBtn && state.modal?.kind === "cast") {
+        const animId = animFlagBtn.dataset.castAnimFlag;
+        state.modal.openAnimFeedbackId = state.modal.openAnimFeedbackId === animId ? null : animId;
+        renderCastModal();
+        return;
+      }
+
+      const animSendBtn = ev.target.closest("[data-cast-anim-send]");
+      if (animSendBtn && state.modal?.kind === "cast") {
+        const animId = animSendBtn.dataset.castAnimSend;
+        const clipTargetId = `cast:${state.modal.charId}:s3:${animId}`;
+        const card = animSendBtn.closest(".anim-card");
+        const ta = card ? card.querySelector("textarea") : null;
+        const note = (ta ? ta.value : getDraft(clipTargetId)).trim();
+        if (!note) {
+          showToast("Add a quick note before sending back");
+          if (ta) ta.focus();
+          return;
+        }
+        state.modal.openAnimFeedbackId = null;
+        submitCommand({
+          type: "REQUEST_CHANGES",
+          target_id: clipTargetId,
+          target_version: "v1",
+          payload: { note, target_type: "animation_clip", character_id: state.modal.charId, clip_id: animId },
+          clearDraftId: clipTargetId,
+        });
+        return;
+      }
+
+      if (ev.target.closest("#cast-prioritize-s3-btn") && state.modal?.kind === "cast") {
+        const ch = findWorldCast(state.modal.charId);
+        const cname = ch ? ch.name : state.modal.charId;
+        const gameLbl = (ch && Array.isArray(ch.games) && ch.games[0]) || "Studio-Wide";
+        submitCommand({
+          type: "PIN_PRIORITY",
+          target_id: "director-priority",
+          target_version: "v1",
+          payload: {
+            title: `Prioritize Stage 3 Rigging: ${cname}`,
+            game: gameLbl,
+            character_id: state.modal.charId,
+          },
+        });
         return;
       }
 
@@ -2465,73 +3034,12 @@
     }
 
     // Pinch-to-zoom & pan gestures for Lightbox
-    const stage = $("#lightbox-stage");
-    if (stage) {
-      const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-      stage.addEventListener("pointerdown", (e) => {
-        stage.setPointerCapture(e.pointerId);
-        lbTransform.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        if (lbTransform.pointers.size === 1) {
-          const now = Date.now();
-          if (now - lbTransform.lastTap < 280) {
-            if (lbTransform.scale > 1.2) resetLightboxTransform();
-            else {
-              lbTransform.scale = 2.2;
-              applyLightboxTransform();
-            }
-          }
-          lbTransform.lastTap = now;
-        } else if (lbTransform.pointers.size === 2) {
-          const pts = Array.from(lbTransform.pointers.values());
-          lbTransform.startDist = dist(pts[0], pts[1]) || 1;
-          lbTransform.startScale = lbTransform.scale;
-        }
-      });
-
-      stage.addEventListener("pointermove", (e) => {
-        if (!lbTransform.pointers.has(e.pointerId)) return;
-        const prev = lbTransform.pointers.get(e.pointerId);
-        const next = { x: e.clientX, y: e.clientY };
-        lbTransform.pointers.set(e.pointerId, next);
-
-        if (lbTransform.pointers.size === 1 && lbTransform.scale > 1) {
-          lbTransform.tx += next.x - prev.x;
-          lbTransform.ty += next.y - prev.y;
-          applyLightboxTransform();
-        } else if (lbTransform.pointers.size === 2) {
-          const pts = Array.from(lbTransform.pointers.values());
-          const d = dist(pts[0], pts[1]);
-          const ratio = d / (lbTransform.startDist || 1);
-          lbTransform.scale = Math.min(5, Math.max(1, lbTransform.startScale * ratio));
-          if (lbTransform.scale === 1) {
-            lbTransform.tx = 0;
-            lbTransform.ty = 0;
-          }
-          applyLightboxTransform();
-        }
-      });
-
-      const endPtr = (e) => {
-        lbTransform.pointers.delete(e.pointerId);
-      };
-      stage.addEventListener("pointerup", endPtr);
-      stage.addEventListener("pointercancel", endPtr);
-
-      stage.addEventListener(
-        "wheel",
-        (e) => {
-          e.preventDefault();
-          const factor = e.deltaY < 0 ? 1.15 : 0.87;
-          lbTransform.scale = Math.min(5, Math.max(1, lbTransform.scale * factor));
-          if (lbTransform.scale === 1) {
-            lbTransform.tx = 0;
-            lbTransform.ty = 0;
-          }
-          applyLightboxTransform();
-        },
-        { passive: false }
-      );
-    }
+    bindPinchZoomGestures(
+      $("#lightbox-stage"),
+      () => $("#lightbox-img"),
+      () => $("#lightbox-zoom-reset"),
+      lbTransform
+    );
 
     // Online / offline & Escape key
     window.addEventListener("online", () => {

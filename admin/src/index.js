@@ -106,6 +106,7 @@ function secure(response, { html = false, cacheControl = "private, no-store" } =
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
       "font-src https://fonts.gstatic.com",
       "img-src 'self' data:",
+      "media-src 'self'",
       "connect-src 'self'",
       "base-uri 'none'",
       "form-action 'self'",

@@ -194,6 +194,23 @@
     <div class="fs-modal-footer" id="reader-footer"></div>
   </div>
 
+  <!-- Full-Screen Character Stage Inspector Modal (S1 / S2 / S3) -->
+  <div id="cast-modal" class="fs-modal hidden" role="dialog" aria-modal="true" aria-labelledby="cast-modal-title">
+    <div class="fs-modal-header">
+      <div class="fs-modal-titles">
+        <div id="cast-modal-title" class="fs-modal-title">Character Inspector</div>
+        <div id="cast-modal-meta" class="fs-modal-meta"></div>
+      </div>
+      <div class="fs-modal-top-actions">
+        <button type="button" class="btn btn-ghost btn-sm" id="cast-zoom-reset">1x</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="cast-modal-close">✕ Close</button>
+      </div>
+    </div>
+    <div class="stage-switcher" id="cast-stage-switcher" role="tablist" aria-label="Character Stages"></div>
+    <div class="cast-modal-body" id="cast-modal-body"></div>
+    <div class="fs-modal-footer" id="cast-modal-footer"></div>
+  </div>
+
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
   <script src="/admin/app.js"></script>
 </body>
