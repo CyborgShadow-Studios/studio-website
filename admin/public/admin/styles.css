@@ -967,6 +967,45 @@ th {
 .asset-item-card.status-locked_canon, .scene-card.status-locked_canon { border-left: 3px solid var(--green); }
 .asset-item-card.status-needs_edit, .scene-card.status-needs_edit { border-left: 3px solid var(--amber); }
 .asset-item-card.status-flag_violation, .scene-card.status-flag_violation { border-left: 3px solid var(--red); }
+.asset-audit-badge {
+  display: inline-block;
+  margin-top: 2px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--green);
+  background: var(--green-dim);
+  border: 1px solid rgba(56, 201, 118, 0.35);
+}
+.dev-samples-section {
+  background: rgba(88, 166, 255, 0.04);
+  border: 1px solid rgba(88, 166, 255, 0.25);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+}
+.tech-assets-details {
+  background: #12151d;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 16px;
+}
+.tech-assets-details summary {
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--text-muted);
+  user-select: none;
+}
+.tech-assets-details[open] summary {
+  color: var(--amber);
+  margin-bottom: 10px;
+}
 
 .pending-rev-banner {
   background: rgba(229, 169, 60, 0.08);

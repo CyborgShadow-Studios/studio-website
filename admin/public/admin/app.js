@@ -496,11 +496,14 @@
     const locks = bundle.canon_locks || {};
     const violations = bundle.violations || ch.violations || [];
     const assets = bundle.assets || {};
+    const devSamples = bundle.dev_samples || [];
+    const techAssets = bundle.technical_assets || [];
     const counts = bundle.counts || ch.asset_counts || {};
     const charFb = bundle.feedback || ch.feedback;
+    const canonVisualCount = counts.canon_visual ?? counts.total ?? 0;
 
     $("#inspector-title").textContent = `${ch.name || ch.id} — Character Asset & Canon Inspector`;
-    $("#inspector-subtitle").textContent = `${ch.role || ""} · ${ch.category || ""} · Target Height: ${ch.target_height || "TBD"} · Total Assets: ${counts.total ?? 0}`;
+    $("#inspector-subtitle").textContent = `${ch.role || ""} · ${ch.category || ""} · Target Height: ${ch.target_height || "TBD"} · Canon Visuals: ${canonVisualCount}${counts.dev_samples ? ` · Dev Samples: ${counts.dev_samples}` : ""}${counts.technical ? ` · Engine Files: ${counts.technical}` : ""}`;
 
     const lockCards = ["stage1", "stage2", "stage3", "story_canon"].map((k) => {
       const lk = locks[k] || {};
@@ -540,20 +543,22 @@
         <div>
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
             <h3 style="margin:0;font-size:15px;">${esc(gTitle)}</h3>
-            <span class="pill pill-muted">${items.length} file${items.length === 1 ? "" : "s"}</span>
+            <span class="pill pill-muted">${items.length} visual${items.length === 1 ? "" : "s"}</span>
           </div>
           ${items.length > 0 ? `
             <div class="asset-group-grid">
               ${items.map((a) => {
                 const st = a.feedback?.status || "unreviewed";
+                const typeTag = a.kind === "model_preview" ? "3D PREVIEW" : (a.ext || a.kind || "").toUpperCase();
                 return `
                   <div class="asset-item-card status-${esc(st)}">
                     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
                       <strong style="font-size:13px;word-break:break-word;">${esc(a.name)}</strong>
-                      <span class="pill pill-muted">${esc((a.ext || a.kind || "").toUpperCase())}</span>
+                      <span class="pill pill-muted">${esc(typeTag)}</span>
                     </div>
+                    ${a.audit_badge ? `<div><span class="asset-audit-badge">${esc(a.audit_badge)}</span></div>` : ""}
                     <div class="mono muted small" style="word-break:break-all;">${esc(a.repo_path)}</div>
-                    <div class="muted small">${esc(a.dimensions ? `${a.dimensions} · ` : "")}${esc(a.size_kb)} KB</div>
+                    <div class="muted small">${esc(a.dimensions ? `${a.dimensions} · ` : "")}${esc(a.size_kb)} KB${a.sub_category ? ` · ${esc(a.sub_category)}` : ""}${a.kind === "model_preview" && a.preview_name ? ` · Preview: ${esc(a.preview_name)}` : ""}</div>
                     <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:4px;">
                       ${st !== "unreviewed" ? `<span class="pill ${statusPillClass(st)}">${esc(formatCanonFeedbackLabel(st))}</span>` : ""}
                       ${a.feedback?.note ? `<span class="small muted">${esc(a.feedback.note)}</span>` : ""}
@@ -562,10 +567,67 @@
                 `;
               }).join("")}
             </div>
-          ` : `<div class="muted small">No matching ${esc(gTitle)} files found in snapshot.</div>`}
+          ` : `<div class="muted small">No visual canon ${esc(gTitle)} files found in snapshot.</div>`}
         </div>
       `;
     }).join("");
+
+    const devSamplesHtml = `
+      <div class="dev-samples-section">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+          <div>
+            <h3 style="margin:0;font-size:15px;">Dev &amp; Art-Board Samples (Not In-Game Canon)</h3>
+            <div class="muted small">Comparison, scale, lineup, and verification sheets for art boards and devlogs — never flagged as in-game canon assets.</div>
+          </div>
+          <span class="pill pill-muted">${devSamples.length} sample${devSamples.length === 1 ? "" : "s"}</span>
+        </div>
+        ${devSamples.length > 0 ? `
+          <div class="asset-group-grid">
+            ${devSamples.map((a) => `
+              <div class="asset-item-card">
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
+                  <strong style="font-size:13px;word-break:break-word;">${esc(a.name)}</strong>
+                  <span class="pill pill-blue" style="flex-shrink:0;">Sample Only</span>
+                </div>
+                <div class="mono muted small" style="word-break:break-all;">${esc(a.repo_path)}</div>
+                <div class="muted small">${esc(a.dimensions ? `${a.dimensions} · ` : "")}${esc(a.size_kb)} KB · ${esc(a.sub_category || "Dev Sample")}</div>
+                ${a.feedback?.note ? `<div class="small muted"><strong>Note:</strong> ${esc(a.feedback.note)}</div>` : ""}
+              </div>
+            `).join("")}
+          </div>
+        ` : `<div class="muted small">No dev or art-board sample sheets in snapshot.</div>`}
+      </div>
+    `;
+
+    const techDetailsHtml = `
+      <details class="tech-assets-details">
+        <summary>
+          <span>Technical &amp; Engine Files (Meshes, UV Maps, Prefabs)</span>
+          <span class="pill pill-muted">${techAssets.length} file${techAssets.length === 1 ? "" : "s"}</span>
+        </summary>
+        <div class="muted small" style="margin-bottom:10px;">
+          Raw 3D meshes, UV texture atlases, animation FBXs, Unity prefabs, materials, and animator controllers for engineering reference.
+        </div>
+        ${techAssets.length > 0 ? `
+          <div class="asset-group-grid">
+            ${techAssets.map((a) => {
+              const typeTag = a.is_uv_atlas ? "UV ATLAS" : (a.ext || a.kind || "").toUpperCase();
+              return `
+                <div class="asset-item-card">
+                  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
+                    <strong style="font-size:13px;word-break:break-word;">${esc(a.name)}</strong>
+                    <span class="pill pill-muted">${esc(typeTag)}</span>
+                  </div>
+                  ${a.audit_badge ? `<div><span class="asset-audit-badge">${esc(a.audit_badge)}</span></div>` : ""}
+                  <div class="mono muted small" style="word-break:break-all;">${esc(a.repo_path)}</div>
+                  <div class="muted small">${esc(a.dimensions ? `${a.dimensions} · ` : "")}${esc(a.size_kb)} KB · ${esc(a.sub_category || a.game)}${a.preview_name ? ` · Preview: ${esc(a.preview_name)}` : ""}</div>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        ` : `<div class="muted small">No technical or engine files in snapshot.</div>`}
+      </details>
+    `;
 
     $("#inspector-body").innerHTML = `
       <div class="card" style="padding:10px 12px;border-color:rgba(88,166,255,0.35);">
@@ -587,7 +649,12 @@
         <div style="display:flex;flex-direction:column;gap:8px;">${violationsHtml}</div>
       </div>
       ${ch.pipeline_note ? `<div class="card" style="padding:10px 12px;"><strong>Pipeline Note:</strong> <span class="muted small">${esc(ch.pipeline_note)}</span></div>` : ""}
-      <div style="display:flex;flex-direction:column;gap:16px;">${groupsHtml}</div>
+      <div>
+        <div class="muted small" style="margin-bottom:8px;text-transform:uppercase;letter-spacing:0.06em;">In-Game &amp; Base Canon Assets (${canonVisualCount})</div>
+        <div style="display:flex;flex-direction:column;gap:16px;">${groupsHtml}</div>
+      </div>
+      ${devSamplesHtml}
+      ${techDetailsHtml}
     `;
     $("#inspector-modal")?.classList.remove("hidden");
   }
