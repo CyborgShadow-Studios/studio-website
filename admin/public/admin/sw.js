@@ -4,9 +4,9 @@
  * - Pass-through for POST/commands and auth routes
  */
 
-const SHELL_CACHE = "cs-dir-shell-v1";
-const THUMBS_CACHE = "cs-dir-thumbs-v1";
-const VIEWS_CACHE = "cs-dir-views-v1";
+const SHELL_CACHE = "cs-dir-shell-v2";
+const THUMBS_CACHE = "cs-dir-thumbs-v2";
+const VIEWS_CACHE = "cs-dir-views-v2";
 
 const SHELL_URLS = [
   "/admin/",
@@ -117,9 +117,29 @@ async function networkFirstView(request) {
   }
 }
 
+async function networkFirstShell(request) {
+  const cache = await caches.open(SHELL_CACHE);
+  const urlKey = new URL(request.url).pathname;
+  try {
+    const networkRes = await fetch(request);
+    if (networkRes && networkRes.status === 200) {
+      await cache.put(urlKey, networkRes.clone());
+    }
+    return networkRes;
+  } catch {
+    const cached = (await cache.match(request)) || (await cache.match(urlKey));
+    return cached || new Response("Offline", { status: 503 });
+  }
+}
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") {
+    return;
+  }
+
+  // Never intercept Range requests or MP4 media (breaks Android/iOS HTML5 video playback)
+  if (request.headers.has("range") || request.destination === "video" || request.destination === "audio") {
     return;
   }
 
@@ -131,6 +151,10 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   if (
+    url.pathname.endsWith(".mp4") ||
+    url.pathname.endsWith(".webm") ||
+    url.pathname.endsWith(".mp3") ||
+    url.pathname.endsWith(".wav") ||
     url.pathname === "/admin/login" ||
     url.pathname === "/admin/callback" ||
     url.pathname === "/admin/logout" ||
@@ -150,6 +174,6 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (isShellAsset(url.pathname)) {
-    event.respondWith(cacheFirst(request, SHELL_CACHE));
+    event.respondWith(networkFirstShell(request));
   }
 });
