@@ -383,7 +383,7 @@
                   <span class="mono" style="color:var(--amber);font-weight:700;">${esc(git.branch || "unknown")}</span>
                   ${git.dirty_files > 0 ? `<span class="pill pill-amber" style="margin-left:6px;">${git.dirty_files} dirty</span>` : `<span class="pill pill-green" style="margin-left:6px;">clean</span>`}
                 </div>
-                <div class="muted mono small" style="margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(git.subject || "")}">
+                <div class="git-subject muted mono small" style="margin-top:4px;" title="${esc(git.subject || "")}">
                   ${esc(git.commit || "")} · ${esc(git.subject || "No commit read")} (${esc(git.when || "-")})
                 </div>
                 ${git.daycycle_v2_tip ? `<div class="small muted mono" style="margin-top:3px;">daycycle-v2: ${esc(git.daycycle_v2_tip)}</div>` : ""}
@@ -1317,11 +1317,11 @@
           <div class="card"><div class="muted small">Stage 2: Cleaned 3D Base</div><div style="font-size:24px;font-weight:700;color:var(--green);">${sum.stage2_cleaned ?? 0} <span class="small muted">(${sum.awaiting_meshy6 ?? 0} awaiting Meshy-6)</span></div></div>
           <div class="card"><div class="muted small">Stage 3: Rigged &amp; Prefabbed</div><div style="font-size:24px;font-weight:700;color:var(--amber);">${sum.stage3_rigged ?? 0} / ${sum.total ?? charCount}</div></div>
         </div>
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <div class="canon-filter-row" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+          <div class="pill-scroll-row" style="display:flex;gap:6px;flex-wrap:wrap;">
             ${filterPills.map(([k, lbl]) => `<button type="button" class="btn btn-sm ${state.pipelineFilter === k ? "btn-primary" : ""}" data-pipe-filter="${esc(k)}">${esc(lbl)}</button>`).join("")}
           </div>
-          <input id="pipeline-search" type="search" placeholder="Search character name, id, or role…" value="${esc(state.pipelineSearch)}" style="min-width:250px;" />
+          <input id="pipeline-search" class="search-input" type="search" placeholder="Search character name, id, or role…" value="${esc(state.pipelineSearch)}" />
         </div>
         <div id="pipeline-matrix-root"></div>
       ` : renderAwaitingBox("Character Canon Matrix");
@@ -1343,15 +1343,15 @@
           <div class="card"><div class="muted small">Game 3: Supply Camp</div><div style="font-size:24px;font-weight:700;">${byGame.game3_sc ?? 0}</div></div>
           <div class="card"><div class="muted small">Studio / Review Renders</div><div style="font-size:24px;font-weight:700;color:var(--blue);">${byGame.studio_review ?? 0}</div></div>
         </div>
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <div class="canon-filter-row" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+          <div class="pill-scroll-row" style="display:flex;gap:6px;flex-wrap:wrap;">
             ${gamePills.map(([k, lbl]) => `<button type="button" class="btn btn-sm ${state.sceneGameFilter === k ? "btn-primary" : ""}" data-scene-game="${esc(k)}">${esc(lbl)}</button>`).join("")}
           </div>
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <div class="canon-filter-controls" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <select id="scene-cat-filter">
               ${subCats.map((c) => `<option value="${esc(c)}" ${state.sceneCategoryFilter === c ? "selected" : ""}>${esc(c === "All" ? "All Art Categories" : c)}</option>`).join("")}
             </select>
-            <input id="scene-search" type="search" placeholder="Search filename or path…" value="${esc(state.sceneSearch)}" style="min-width:210px;" />
+            <input id="scene-search" class="search-input" type="search" placeholder="Search filename or path…" value="${esc(state.sceneSearch)}" />
             <label class="small" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
               <input type="checkbox" id="scene-pending-only" ${state.scenePendingOnly ? "checked" : ""} /> Pending only
             </label>
@@ -1372,8 +1372,8 @@
           <div class="card"><div class="muted small">In Progress / Check</div><div style="font-size:24px;font-weight:700;color:var(--amber);">${(c.in_progress ?? 0) + (c.check ?? 0)}</div></div>
         </div>
 
-        <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
-          <input id="canon-search" type="search" placeholder="Search objects, characters, or notes…" value="${esc(state.canonSearch)}" style="min-width:260px;" />
+        <div class="canon-filter-controls" style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+          <input id="canon-search" class="search-input" type="search" placeholder="Search objects, characters, or notes…" value="${esc(state.canonSearch)}" />
           <select id="canon-status-filter">
             ${["ALL", "SAME", "IN PROGRESS", "CHECK", "LOCKED CANON", "APPROVED", "CANDIDATE", "CONCEPT READY", "NONE"]
               .map((opt) => `<option value="${esc(opt)}" ${state.canonStatusFilter === opt ? "selected" : ""}>${opt === "ALL" ? "All Statuses" : esc(opt)}</option>`)
@@ -1752,9 +1752,9 @@
       </div>
 
       <div class="card" style="margin-bottom:14px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
-          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
-            <input id="chk-search" type="search" placeholder="Search ID (ST-03, DM-10), title, or source file…" value="${esc(state.checklistSearch)}" style="min-width:280px;" />
+        <div class="canon-filter-row" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+          <div class="canon-filter-controls" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+            <input id="chk-search" class="search-input" type="search" placeholder="Search ID (ST-03, DM-10), title, or source file…" value="${esc(state.checklistSearch)}" />
             <select id="chk-status-filter">
               <option value="all" ${state.checklistStatusFilter === "all" ? "selected" : ""}>All Statuses</option>
               <option value="unreviewed" ${state.checklistStatusFilter === "unreviewed" ? "selected" : ""}>Unreviewed (${sum.unreviewed})</option>
@@ -1766,7 +1766,7 @@
           <span class="muted small">Synced snapshot · Mark Valid / Needs Edit / Reject locally in Studio Director's Portal</span>
         </div>
 
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <div class="pill-scroll-row" style="display:flex;gap:6px;flex-wrap:wrap;">
           ${cats.map((c) => {
             const count = c === "All" ? (data.items || []).length : (catCounts[c] || 0);
             return `<button type="button" class="btn btn-sm ${state.checklistCategory === c ? "btn-primary" : ""}" data-chk-cat="${esc(c)}">${esc(c)} (${count})</button>`;
@@ -1871,7 +1871,7 @@
     container.innerHTML = `
       <div class="card" style="margin-bottom:16px;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <div class="kanban-filters" style="display:flex;gap:8px;flex-wrap:wrap;">
             <select id="kb-filter-game">${games.map((g) => `<option ${state.kanbanGameFilter === g ? "selected" : ""}>${esc(g)}</option>`).join("")}</select>
             <select id="kb-filter-disc">${disciplines.map((d) => `<option ${state.kanbanDiscFilter === d ? "selected" : ""}>${esc(d)}</option>`).join("")}</select>
           </div>
@@ -2004,8 +2004,8 @@
     container.innerHTML = `
       <div class="section-header" style="margin-top:0;">
         <h2>30-Day Socials &amp; Devlog Queue (${filtered.length} / ${queue.length} Days)</h2>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <input id="socials-search" type="search" placeholder="Search days, titles, copy…" value="${esc(state.socialsSearch)}" style="min-width:210px;" />
+        <div class="socials-filter-bar" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <input id="socials-search" class="search-input" type="search" placeholder="Search days, titles, copy…" value="${esc(state.socialsSearch)}" />
           ${[
             ["all", `All (${queue.length})`],
             ["pending", "Pending Review"],
@@ -2109,7 +2109,7 @@
     const scoredPosts = posts.filter((p) => p.engagement_score !== null && p.engagement_score !== undefined);
     const maxScore = Math.max(...scoredPosts.map((p) => p.engagement_score || 0), 1);
     const barSvg = scoredPosts.length > 0
-      ? `<svg viewBox="0 0 760 ${Math.max(scoredPosts.length * 36 + 20, 120)}" width="100%" style="display:block;">
+      ? `<div class="chart-scroll-wrap"><svg viewBox="0 0 760 ${Math.max(scoredPosts.length * 36 + 20, 120)}" width="100%" style="display:block;">
           ${scoredPosts.map((p, idx) => {
             const y = idx * 36 + 14;
             const w = Math.max(8, Math.round(((p.engagement_score || 0) / maxScore) * 430));
@@ -2120,7 +2120,7 @@
               <text x="${282 + w}" y="${y + 13}" fill="#edf0f7" font-size="11" font-family="monospace">${p.engagement_score} pts</text>
             `;
           }).join("")}
-        </svg>`
+        </svg></div>`
       : `<div class="muted small">No scored posts synced yet.</div>`;
 
     const engFiltered = allComments.filter((e) => {
@@ -2135,7 +2135,7 @@
           const badgeCls = e.replied ? "pill-green" : e.reply_status === "queued_for_send" ? "pill-blue" : "pill-amber";
           const badgeLabel = e.reply_status === "sent_live" ? "Sent Live ✓" : e.reply_status === "queued_for_send" ? "Queued" : e.replied ? "Replied ✓" : "Unreplied";
           return `
-            <div style="padding:12px 0;border-top:1px solid var(--border);">
+            <div class="eng-comment-card">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                 <div>
                   <span class="pill pill-blue">${esc(e.platform)}</span>
@@ -2145,18 +2145,20 @@
                 <span class="muted small mono">${esc(e.timestamp || "")}</span>
               </div>
               ${e.post_title ? `<div class="muted small" style="margin-top:4px;font-size:11px;">On: ${esc(e.post_title)}</div>` : ""}
-              <p class="small" style="margin:6px 0 8px;">${esc(e.text)}</p>
+              <p class="small eng-comment-text" style="margin:6px 0 8px;">${esc(e.text)}</p>
               ${e.suggested_reply ? `
                 <div class="suggested-reply-box">
                   <div class="suggested-reply-head">
                     <span class="suggested-reply-title">Tobin's Suggested Reply</span>
-                    <button type="button" class="btn btn-sm btn-ghost copy-suggested-reply-btn" data-copy-text="${esc(e.suggested_reply)}">Copy</button>
+                    <div class="suggested-reply-actions">
+                      <button type="button" class="btn btn-sm btn-ghost copy-suggested-reply-btn" data-copy-text="${esc(e.suggested_reply)}">Copy</button>
+                    </div>
                   </div>
                   <div class="suggested-reply-body">${esc(e.suggested_reply)}</div>
                 </div>
               ` : ""}
               ${e.reply_text ? `<div class="small muted" style="background:#12151d;border:1px solid var(--border);border-radius:6px;padding:7px 9px;margin-bottom:8px;"><strong>Reply:</strong> ${esc(e.reply_text)}</div>` : ""}
-              ${link ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary">Open Live Thread ↗</a>` : ""}
+              ${link ? `<div class="eng-action-row"><a href="${esc(link)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary">Open Live Thread ↗</a></div>` : ""}
             </div>
           `;
         }).join("")
@@ -2197,7 +2199,7 @@
                 .join("")}
             </select>
           </div>
-          <div style="max-height:420px;overflow:auto;">${inboxHtml}</div>
+          <div class="inbox-scroll-list">${inboxHtml}</div>
         </div>
       </div>
 
@@ -2360,8 +2362,8 @@
             <button type="button" class="btn btn-sm devblog-win-btn ${state.devblogWindowFilter === "Window B" ? "btn-primary" : ""}" data-win="Window B">Window B (${backlogSum.window_b || 0})</button>
           </div>
         </div>
-        <div class="table-wrap">
-          <table>
+        <div class="table-wrap mobile-card-table-wrap">
+          <table class="devblog-backlog-table">
             <thead>
               <tr>
                 <th>#</th>
@@ -2399,7 +2401,7 @@
                             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
                               <span class="pill ${art.has_draft ? "pill-green" : "pill-amber"}">${art.has_draft ? `Draft: ${esc(art.draft_filename)}` : "Brief Only (No Draft in devlogs/drafts/ yet)"}</span>
                               <span class="pill ${statusPillClass(art.status)}">${esc(formatStatusLabel(art.status))}</span>
-                              ${art.has_draft ? `<button type="button" class="btn btn-sm copy-devblog-draft-btn" data-copy-text="${esc(art.draft_markdown)}">Copy Draft</button>` : ""}
+                              ${art.has_draft ? `<button type="button" class="btn btn-sm btn-primary copy-devblog-draft-btn" data-copy-text="${esc(art.draft_markdown)}">Copy Draft</button>` : ""}
                             </div>
                           </div>
                           ${art.notes ? `<div class="small" style="color:var(--amber);margin-bottom:10px;"><strong>Guardrail Note:</strong> ${esc(art.notes)}</div>` : ""}
@@ -2460,8 +2462,8 @@
           <h3 style="margin:0;font-size:16px;">30-Day Devlog &amp; Social Calendar (${calendar.length} Days)</h3>
           <p class="muted small" style="margin:4px 0 0;">Click any row to read its short social post and full devlog.</p>
         </div>
-        <div class="table-wrap">
-          <table>
+        <div class="table-wrap mobile-card-table-wrap">
+          <table class="calendar-table">
             <thead>
               <tr>
                 <th>Day</th>
@@ -2491,7 +2493,10 @@
                         <div class="cal-preview-card">
                           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
                             <h4 style="margin:0;font-size:15px;">Day #${esc(row.day || row.n)} · ${esc(row.title)}</h4>
-                            <span class="pill ${cc.cls}">${row.body ? esc(cc.label) : "Devlog Only"}</span>
+                            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                              <span class="pill ${cc.cls}">${row.body ? esc(cc.label) : "Devlog Only"}</span>
+                              ${row.devlog_body ? `<button type="button" class="btn btn-sm btn-primary copy-devblog-draft-btn" data-copy-text="${esc(row.devlog_body)}">Copy Draft</button>` : ""}
+                            </div>
                           </div>
                           ${row.body ? `<div class="short-social-box" style="margin-bottom:10px;">${esc(row.body)}</div>` : ""}
                           <div class="devlog-prose">${formatDevlogHtml(row.devlog_body)}</div>
@@ -2607,7 +2612,11 @@
     if (!TAB_META[tab]) tab = "overview";
     state.tab = tab;
     document.querySelectorAll(".nav-link").forEach((a) => {
-      a.classList.toggle("active", a.getAttribute("data-tab") === tab);
+      const isActive = a.getAttribute("data-tab") === tab;
+      a.classList.toggle("active", isActive);
+      if (isActive && window.innerWidth <= 768) {
+        a.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+      }
     });
     document.querySelectorAll(".tab-panel").forEach((p) => {
       p.classList.toggle("active", p.id === `tab-${tab}`);
