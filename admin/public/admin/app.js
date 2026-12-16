@@ -1227,7 +1227,11 @@
     const isFeedbackOpen = state.openFeedbackIds.has(item.target_id);
     const draftText = getDraft(item.target_id);
 
-    const mediaHtml = item.thumb_url
+    const mediaHtml = item.video_url
+      ? `<video controls playsinline preload="metadata" ${
+          item.thumb_url ? `poster="${esc(item.thumb_url)}"` : ""
+        } style="width:100%;border-radius:10px;background:#000;max-height:360px;"><source src="${esc(item.video_url)}" type="video/mp4"></video>`
+      : item.thumb_url
       ? `<div class="review-thumb-wrap">
            <img class="review-thumb" src="${esc(item.thumb_url)}" alt="${esc(item.title)}" loading="lazy" data-inspect-review="${esc(item.target_id)}" />
          </div>`
