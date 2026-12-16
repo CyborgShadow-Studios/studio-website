@@ -14,6 +14,22 @@ const SESSION_COOKIE = "cs_admin";
 const STATE_COOKIE = "cs_admin_oauth";
 const SESSION_DAYS = 7;
 const DATA_CACHE_MS = 20_000;
+const VIEW_CACHE_SECONDS = 60;
+const THUMBS_CACHE_CONTROL = "private, max-age=604800, immutable";
+const VIEW_NAMES = ["pulse", "review", "world", "socials", "qa"];
+const VIEW_ALLOWLIST = new Set(VIEW_NAMES);
+const DEVLOG_SLUG_RE = /^[a-z0-9-]+$/;
+const COMMAND_TYPES = new Set([
+  "APPROVE",
+  "REQUEST_CHANGES",
+  "COMMENT",
+  "MARK_REPLIED",
+  "PIN_PRIORITY",
+  "APPROVE_GATE",
+  "QA_VOTE",
+]);
+const COMMANDS_LOCAL_MESSAGE =
+  "Saved on device. Grant Contents: Read & Write on DATA_TOKEN to sync directly to GitHub.";
 
 const enc = new TextEncoder();
 const b64url = (bytes) =>
@@ -70,10 +86,11 @@ export async function readSession(env, request, now = Date.now()) {
   }
 }
 
-function secure(response, { html = false } = {}) {
-  const r = new Response(response.body, response);
+function secure(response, { html = false, cacheControl = "private, no-store" } = {}) {
+  const nullBody = response.status === 204 || response.status === 304;
+  const r = new Response(nullBody ? null : response.body, response);
   const h = r.headers;
-  h.set("Cache-Control", "private, no-store");
+  h.set("Cache-Control", cacheControl);
   h.set("X-Content-Type-Options", "nosniff");
   h.set("X-Frame-Options", "DENY");
   h.set("Referrer-Policy", "no-referrer");
@@ -205,6 +222,408 @@ const parseJsonSafe = (t) => {
   }
 };
 
+function bytesToBase64(bytes) {
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function base64ToUtf8(b64) {
+  const clean = String(b64 || "").replace(/\s+/g, "");
+  const bin = atob(clean);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+const LOCAL_QUEUE_HINT = "Grant Contents: Read & Write on DATA_TOKEN to sync mobile feedback automatically";
+
+async function submitFeedback(env, request) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return secure(Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 }));
+  }
+  if (!body || typeof body !== "object") {
+    return secure(Response.json({ ok: false, error: "JSON object required" }, { status: 400 }));
+  }
+
+  const targetType = String(body.target_type || "asset").trim();
+  const targetId = String(body.target_id || "").trim();
+  const status = String(body.status || "").trim();
+  const note = String(body.note || "").trim();
+  if (!targetId || !status) {
+    return secure(Response.json({ ok: false, error: "target_id and status are required" }, { status: 400 }));
+  }
+
+  const entry = {
+    id: `fb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    target_type: targetType,
+    target_id: targetId,
+    status,
+    note,
+    ...(body.label ? { label: String(body.label).trim() } : {}),
+    ...(body.game ? { game: String(body.game).trim() } : {}),
+    ...(body.path ? { path: String(body.path).trim() } : {}),
+    timestamp: new Date().toISOString(),
+    author: "Brandon (Mobile)",
+  };
+
+  if (!env.DATA_REPO || !env.DATA_TOKEN) {
+    return secure(Response.json({ ok: true, synced: "local_queue", entry, hint: LOCAL_QUEUE_HINT }));
+  }
+
+  const contentsUrl = `https://api.github.com/repos/${env.DATA_REPO}/contents/feedback_inbox.json`;
+  const ghHeaders = {
+    Authorization: `Bearer ${env.DATA_TOKEN}`,
+    Accept: "application/vnd.github+json",
+    "User-Agent": "cyborgshadow-admin",
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+
+  try {
+    const getRes = await fetch(contentsUrl, { headers: ghHeaders });
+    let existingList = [];
+    let sha;
+    if (getRes.status === 200) {
+      const fileDoc = await getRes.json();
+      sha = fileDoc?.sha;
+      const decoded = fileDoc?.content ? base64ToUtf8(fileDoc.content) : "[]";
+      const parsed = parseJsonSafe(decoded);
+      if (Array.isArray(parsed)) existingList = parsed;
+      else if (parsed && Array.isArray(parsed.entries)) existingList = parsed.entries;
+    } else if (getRes.status !== 404) {
+      return secure(Response.json({ ok: true, synced: "local_queue", entry, hint: LOCAL_QUEUE_HINT }));
+    }
+
+    const nextList = [...existingList, entry];
+    const encodedContent = bytesToBase64(enc.encode(JSON.stringify(nextList, null, 2) + "\n"));
+    const putRes = await fetch(contentsUrl, {
+      method: "PUT",
+      headers: { ...ghHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        message: `feedback: ${targetType} ${targetId} (${status})`,
+        content: encodedContent,
+        ...(sha ? { sha } : {}),
+      }),
+    });
+
+    if (!putRes.ok) {
+      return secure(Response.json({ ok: true, synced: "local_queue", entry, hint: LOCAL_QUEUE_HINT }));
+    }
+
+    return secure(Response.json({ ok: true, synced: "github", entry }));
+  } catch {
+    return secure(Response.json({ ok: true, synced: "local_queue", entry, hint: LOCAL_QUEUE_HINT }));
+  }
+}
+
+function ghHeaders(env, accept = "application/vnd.github+json") {
+  return {
+    Authorization: `Bearer ${env.DATA_TOKEN}`,
+    Accept: accept,
+    "User-Agent": "cyborgshadow-admin",
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+}
+
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest("SHA-256", enc.encode(text));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function toWeakEtag(rawTag) {
+  const clean = String(rawTag || "")
+    .trim()
+    .replace(/^W\//i, "")
+    .replace(/^"+|"+$/g, "");
+  return clean ? `W/"${clean}"` : null;
+}
+
+function etagMatches(ifNoneMatch, etag) {
+  if (!ifNoneMatch || !etag) return false;
+  const trimmed = ifNoneMatch.trim();
+  if (trimmed === "*") return true;
+  const norm = (t) => t.trim().replace(/^W\//i, "");
+  const target = norm(etag);
+  return trimmed.split(",").some((part) => norm(part) === target);
+}
+
+async function ghWithEtag(env, path) {
+  const res = await fetch(`https://api.github.com/repos/${env.DATA_REPO}/contents/${path}`, {
+    headers: ghHeaders(env, "application/vnd.github.raw+json"),
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`GitHub ${res.status} for ${path}`);
+
+  const rawText = await res.text();
+  const headerEtag = res.headers.get("ETag");
+  const parsed = parseJsonSafe(rawText);
+  if (
+    parsed &&
+    typeof parsed === "object" &&
+    !Array.isArray(parsed) &&
+    parsed.encoding === "base64" &&
+    typeof parsed.content === "string" &&
+    typeof parsed.sha === "string"
+  ) {
+    return {
+      text: base64ToUtf8(parsed.content),
+      etag: toWeakEtag(parsed.sha),
+    };
+  }
+  const etag = toWeakEtag(headerEtag) || toWeakEtag(await sha256Hex(rawText));
+  return { text: rawText, etag };
+}
+
+function edgeCacheKey(origin, path) {
+  return new Request(`${origin}${path}`, { method: "GET" });
+}
+
+async function bustEdgeCaches(origin) {
+  const edgeCache = globalThis.caches?.default;
+  if (!edgeCache || typeof edgeCache.delete !== "function") return;
+  const paths = ["/admin/api/commands", ...VIEW_NAMES.map((name) => `/admin/api/views/${name}`)];
+  await Promise.all(paths.map((p) => edgeCache.delete(edgeCacheKey(origin, p)).catch(() => false)));
+}
+
+async function serveEdgeCachedJson(request, url, cachePath, loader) {
+  const edgeCache = globalThis.caches?.default || null;
+  const key = edgeCache ? edgeCacheKey(url.origin, cachePath) : null;
+  const ifNoneMatch = request.headers.get("If-None-Match");
+
+  if (edgeCache && key && typeof edgeCache.match === "function") {
+    try {
+      const cached = await edgeCache.match(key);
+      if (cached) {
+        const cachedEtag = cached.headers.get("ETag");
+        if (etagMatches(ifNoneMatch, cachedEtag)) {
+          return secure(new Response(null, { status: 304, headers: { ETag: cachedEtag } }), {
+            cacheControl: "private, no-cache",
+          });
+        }
+        const headers = { "Content-Type": "application/json" };
+        if (cachedEtag) headers.ETag = cachedEtag;
+        const cachedBody = typeof cached.clone === "function" ? cached.clone().body : cached.body;
+        return secure(new Response(cachedBody, { status: 200, headers }), {
+          cacheControl: "private, no-cache",
+        });
+      }
+    } catch {
+      // Bypass edge cache errors gracefully
+    }
+  }
+
+  const loaded = await loader();
+  if (!loaded) {
+    return secure(Response.json({ error: "Not found" }, { status: 404 }));
+  }
+
+  const { text, etag } = loaded;
+  if (edgeCache && key && typeof edgeCache.put === "function") {
+    try {
+      const cacheHeaders = {
+        "Content-Type": "application/json",
+        "Cache-Control": `public, max-age=${VIEW_CACHE_SECONDS}`,
+      };
+      if (etag) cacheHeaders.ETag = etag;
+      await edgeCache.put(key, new Response(text, { status: 200, headers: cacheHeaders }));
+    } catch {
+      // Bypass edge cache errors gracefully
+    }
+  }
+
+  if (etagMatches(ifNoneMatch, etag)) {
+    return secure(new Response(null, { status: 304, headers: { ETag: etag } }), {
+      cacheControl: "private, no-cache",
+    });
+  }
+
+  const resHeaders = { "Content-Type": "application/json" };
+  if (etag) resHeaders.ETag = etag;
+  return secure(new Response(text, { status: 200, headers: resHeaders }), {
+    cacheControl: "private, no-cache",
+  });
+}
+
+async function handleGetView(env, request, url, name) {
+  if (!VIEW_ALLOWLIST.has(name)) {
+    return secure(Response.json({ error: "Not found" }, { status: 404 }));
+  }
+  if (!env.DATA_REPO || !env.DATA_TOKEN) {
+    return secure(Response.json({ error: "DATA_REPO or DATA_TOKEN is not set" }, { status: 503 }));
+  }
+  return serveEdgeCachedJson(request, url, `/admin/api/views/${name}`, () =>
+    ghWithEtag(env, `views/${name}.json`)
+  );
+}
+
+async function handleGetDevlog(env, request, url, slug) {
+  if (!DEVLOG_SLUG_RE.test(slug)) {
+    return secure(Response.json({ error: "Not found" }, { status: 404 }));
+  }
+  if (!env.DATA_REPO || !env.DATA_TOKEN) {
+    return secure(Response.json({ error: "DATA_REPO or DATA_TOKEN is not set" }, { status: 503 }));
+  }
+  return serveEdgeCachedJson(request, url, `/admin/api/devlogs/${slug}`, () =>
+    ghWithEtag(env, `views/devlogs/${slug}.json`)
+  );
+}
+
+function currentCommandsPath(now = Date.now()) {
+  const month = new Date(now).toISOString().slice(0, 7);
+  return `commands/${month}.jsonl`;
+}
+
+function parseJsonlLines(text) {
+  if (!text) return [];
+  return String(text)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map(parseJsonSafe)
+    .filter((obj) => obj && typeof obj === "object" && !Array.isArray(obj));
+}
+
+async function handleGetCommands(env, request, url) {
+  if (!env.DATA_REPO || !env.DATA_TOKEN) {
+    return secure(Response.json({ commands: [] }));
+  }
+  const cmdPath = currentCommandsPath();
+  return serveEdgeCachedJson(request, url, "/admin/api/commands", async () => {
+    const file = await ghWithEtag(env, cmdPath);
+    if (!file) {
+      const text = JSON.stringify({ commands: [] });
+      return { text, etag: toWeakEtag(await sha256Hex(text)) };
+    }
+    const commands = parseJsonlLines(file.text);
+    const text = JSON.stringify({ commands });
+    return { text, etag: file.etag || toWeakEtag(await sha256Hex(text)) };
+  });
+}
+
+function isCsrfRejected(env, request) {
+  const secFetchSite = request.headers.get("Sec-Fetch-Site");
+  if (secFetchSite && secFetchSite.toLowerCase() === "cross-site") return true;
+  const origin = request.headers.get("Origin");
+  if (origin !== null) {
+    const expectedOrigin = String(env.ORIGIN || "").replace(/\/+$/, "");
+    if (!expectedOrigin || origin !== expectedOrigin) return true;
+  }
+  return false;
+}
+
+async function handlePostCommand(env, request, url) {
+  if (isCsrfRejected(env, request)) {
+    return secure(Response.json({ ok: false, error: "CSRF validation failed" }, { status: 403 }));
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return secure(Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 }));
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return secure(Response.json({ ok: false, error: "JSON object required" }, { status: 400 }));
+  }
+
+  const commandId = typeof body.command_id === "string" ? body.command_id.trim() : "";
+  const type = typeof body.type === "string" ? body.type.trim() : "";
+  const targetId = typeof body.target_id === "string" ? body.target_id.trim() : "";
+  if (!commandId) {
+    return secure(Response.json({ ok: false, error: "command_id is required" }, { status: 400 }));
+  }
+  if (!COMMAND_TYPES.has(type)) {
+    return secure(Response.json({ ok: false, error: "Invalid command type" }, { status: 400 }));
+  }
+  if (!targetId) {
+    return secure(Response.json({ ok: false, error: "target_id is required" }, { status: 400 }));
+  }
+
+  const record = {
+    command_id: commandId,
+    type,
+    target_id: targetId,
+    ...(body.target_version !== undefined ? { target_version: body.target_version } : {}),
+    payload: body.payload !== undefined ? body.payload : {},
+    created_at: new Date().toISOString(),
+    actor: "brandon",
+  };
+
+  const localFallback = () =>
+    secure(
+      Response.json({
+        ok: true,
+        synced: "local_only",
+        needs_write_scope: true,
+        command_id: commandId,
+        message: COMMANDS_LOCAL_MESSAGE,
+      })
+    );
+
+  if (!env.DATA_REPO || !env.DATA_TOKEN) {
+    return localFallback();
+  }
+
+  const cmdPath = currentCommandsPath();
+  const contentsUrl = `https://api.github.com/repos/${env.DATA_REPO}/contents/${cmdPath}`;
+  const headers = ghHeaders(env);
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const getRes = await fetch(contentsUrl, { headers });
+    let existingText = "";
+    let sha;
+
+    if (getRes.status === 200) {
+      const fileDoc = await getRes.json();
+      sha = fileDoc?.sha;
+      existingText = fileDoc?.content ? base64ToUtf8(fileDoc.content) : "";
+      const existingCommands = parseJsonlLines(existingText);
+      if (existingCommands.some((c) => c.command_id === commandId)) {
+        await bustEdgeCaches(url.origin);
+        return secure(Response.json({ ok: true, synced: "github", command_id: commandId, deduplicated: true }));
+      }
+    } else if (getRes.status === 403 || getRes.status === 401) {
+      return localFallback();
+    } else if (getRes.status !== 404) {
+      return secure(Response.json({ ok: false, error: `GitHub ${getRes.status} reading commands` }, { status: 502 }));
+    }
+
+    const prefix = existingText && !existingText.endsWith("\n") ? `${existingText}\n` : existingText;
+    const nextText = `${prefix}${JSON.stringify(record)}\n`;
+    const encodedContent = bytesToBase64(enc.encode(nextText));
+
+    const putRes = await fetch(contentsUrl, {
+      method: "PUT",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        message: `command: ${type} ${targetId} (${commandId})`,
+        content: encodedContent,
+        ...(sha ? { sha } : {}),
+      }),
+    });
+
+    if (putRes.ok) {
+      await bustEdgeCaches(url.origin);
+      return secure(Response.json({ ok: true, synced: "github", command_id: commandId }));
+    }
+    if (putRes.status === 409) {
+      continue;
+    }
+    if (putRes.status === 403 || putRes.status === 404) {
+      return localFallback();
+    }
+    return secure(Response.json({ ok: false, error: `GitHub ${putRes.status} writing command` }, { status: 502 }));
+  }
+
+  return secure(Response.json({ ok: false, error: "Conflict writing command after retries" }, { status: 409 }));
+}
+
 export async function loadBrain(env, now = Date.now()) {
   if (dataCache.body && now - dataCache.at < DATA_CACHE_MS) return dataCache.body;
   if (!env.DATA_REPO || !env.DATA_TOKEN) return JSON.stringify({ base: null, projects: [], note: "DATA_REPO or DATA_TOKEN is not set" });
@@ -249,7 +668,11 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     if (path !== "/admin" && !path.startsWith("/admin/")) return secure(new Response("Not found", { status: 404 }));
-    if (request.method !== "GET" && request.method !== "HEAD") return secure(new Response("Method not allowed", { status: 405 }));
+    const isFeedbackPost = path === "/admin/api/feedback" && request.method === "POST";
+    const isCommandPost = path === "/admin/api/commands" && request.method === "POST";
+    if (request.method !== "GET" && request.method !== "HEAD" && !isFeedbackPost && !isCommandPost) {
+      return secure(new Response("Method not allowed", { status: 405 }));
+    }
 
     if (path === "/admin/login") return startLogin(env);
     if (path === "/admin/callback") return finishLogin(env, request, url);
@@ -261,6 +684,15 @@ export default {
     if (!session) {
       if (path.startsWith("/admin/api/")) return secure(Response.json({ error: "sign in" }, { status: 401 }));
       return loginPage();
+    }
+
+    if (isFeedbackPost) return submitFeedback(env, request);
+    if (isCommandPost) {
+      try {
+        return await handlePostCommand(env, request, url);
+      } catch (e) {
+        return secure(Response.json({ ok: false, error: String(e.message || e) }, { status: 502 }));
+      }
     }
 
     if (path === "/admin") return redirect("/admin/");
@@ -278,6 +710,37 @@ export default {
         return secure(Response.json({ error: String(e.message || e) }, { status: 502 }));
       }
     }
-    return secure(await env.ASSETS.fetch(request));
+    if (path === "/admin/api/views" || path.startsWith("/admin/api/views/")) {
+      const name = path.startsWith("/admin/api/views/") ? path.slice("/admin/api/views/".length) : "";
+      try {
+        return await handleGetView(env, request, url, name);
+      } catch (e) {
+        return secure(Response.json({ error: String(e.message || e) }, { status: 502 }));
+      }
+    }
+    if (path === "/admin/api/devlogs" || path.startsWith("/admin/api/devlogs/")) {
+      const slug = path.startsWith("/admin/api/devlogs/") ? path.slice("/admin/api/devlogs/".length) : "";
+      try {
+        return await handleGetDevlog(env, request, url, slug);
+      } catch (e) {
+        return secure(Response.json({ error: String(e.message || e) }, { status: 502 }));
+      }
+    }
+    if (path === "/admin/api/commands") {
+      try {
+        return await handleGetCommands(env, request, url);
+      } catch (e) {
+        return secure(Response.json({ error: String(e.message || e) }, { status: 502 }));
+      }
+    }
+    if (path.startsWith("/admin/api/")) {
+      return secure(Response.json({ error: "Not found" }, { status: 404 }));
+    }
+
+    const assetRes = await env.ASSETS.fetch(request);
+    if (path.startsWith("/admin/thumbs/") && assetRes.ok) {
+      return secure(assetRes, { cacheControl: THUMBS_CACHE_CONTROL });
+    }
+    return secure(assetRes);
   },
 };

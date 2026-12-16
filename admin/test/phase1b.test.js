@@ -1,0 +1,438 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import worker, { makeSession } from "../src/index.js";
+
+const env = {
+  ORIGIN: "https://cyborgshadow.com",
+  ALLOWED_GITHUB_ID: "4975019",
+  GITHUB_CLIENT_ID: "cid",
+  GITHUB_CLIENT_SECRET: "csecret",
+  SESSION_SECRET: "s".repeat(40),
+  DATA_REPO: "CyborgShadow/brain-data",
+  DATA_TOKEN: "tok",
+  ASSETS: {
+    fetch: async (req) => {
+      const p = new URL(req.url).pathname;
+      if (p === "/admin/thumbs/missing.jpg") {
+        return new Response("Not Found", { status: 404 });
+      }
+      return new Response("asset:" + p, { headers: { "Content-Type": "image/jpeg" } });
+    },
+  },
+};
+
+const currentMonthPath = () => `commands/${new Date().toISOString().slice(0, 7)}.jsonl`;
+
+async function authedHeaders(extra = {}) {
+  const sess = await makeSession(env, 4975019);
+  return { Cookie: `cs_admin=${sess}`, ...extra };
+}
+
+test("GET /admin/api/views/pulse returns 200 + weak ETag and 304 on matching If-None-Match", async () => {
+  const prevFetch = globalThis.fetch;
+  const pulsePayload = { schema_version: 1, view: "pulse", kpis: { total_views: 42 } };
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith("/contents/views/pulse.json")) {
+      return new Response(JSON.stringify(pulsePayload), {
+        status: 200,
+        headers: { ETag: '"blobsha999"' },
+      });
+    }
+    throw new Error("unexpected fetch " + url);
+  };
+  try {
+    const headers = await authedHeaders();
+    const res1 = await worker.fetch(new Request("https://cyborgshadow.com/admin/api/views/pulse", { headers }), env);
+    assert.equal(res1.status, 200);
+    const etag = res1.headers.get("ETag");
+    assert.equal(etag, 'W/"blobsha999"');
+    const json1 = await res1.json();
+    assert.equal(json1.kpis.total_views, 42);
+
+    const res304 = await worker.fetch(
+      new Request("https://cyborgshadow.com/admin/api/views/pulse", {
+        headers: { ...headers, "If-None-Match": etag },
+      }),
+      env
+    );
+    assert.equal(res304.status, 304);
+    assert.equal(res304.headers.get("ETag"), etag);
+    assert.equal(await res304.text(), "");
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("GET /admin/api/views/:name returns 404 for unknown view names", async () => {
+  const headers = await authedHeaders();
+  for (const p of ["/admin/api/views/secrets", "/admin/api/views/", "/admin/api/views", "/admin/api/views/pulse/extra"]) {
+    const res = await worker.fetch(new Request("https://cyborgshadow.com" + p, { headers }), env);
+    assert.equal(res.status, 404, p);
+  }
+});
+
+test("GET /admin/api/views/pulse uses caches.default when available and computes ETag fallback", async () => {
+  const prevFetch = globalThis.fetch;
+  const prevCaches = globalThis.caches;
+  let ghCalls = 0;
+  const store = new Map();
+  globalThis.caches = {
+    default: {
+      match: async (req) => {
+        const hit = store.get(req.url);
+        return hit ? hit.clone() : undefined;
+      },
+      put: async (req, res) => {
+        store.set(req.url, res.clone());
+      },
+      delete: async (req) => store.delete(req.url),
+    },
+  };
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith("/contents/views/review.json")) {
+      ghCalls += 1;
+      return new Response(JSON.stringify({ view: "review", items: [1, 2] }), { status: 200 });
+    }
+    throw new Error("unexpected fetch " + url);
+  };
+  try {
+    const headers = await authedHeaders();
+    const r1 = await worker.fetch(new Request("https://cyborgshadow.com/admin/api/views/review", { headers }), env);
+    assert.equal(r1.status, 200);
+    const etag = r1.headers.get("ETag");
+    assert.match(etag, /^W\/"[0-9a-f]{64}"$/);
+    assert.equal(ghCalls, 1);
+    assert.equal(store.get("https://cyborgshadow.com/admin/api/views/review").headers.get("Cache-Control"), "public, max-age=60");
+
+    // Second request should be served from caches.default without calling GitHub
+    const r2 = await worker.fetch(new Request("https://cyborgshadow.com/admin/api/views/review", { headers }), env);
+    assert.equal(r2.status, 200);
+    assert.equal(ghCalls, 1);
+    assert.equal((await r2.json()).items.length, 2);
+
+    // Conditional request served 304 directly from caches.default
+    const r3 = await worker.fetch(
+      new Request("https://cyborgshadow.com/admin/api/views/review", { headers: { ...headers, "If-None-Match": etag } }),
+      env
+    );
+    assert.equal(r3.status, 304);
+    assert.equal(ghCalls, 1);
+  } finally {
+    globalThis.fetch = prevFetch;
+    globalThis.caches = prevCaches;
+  }
+});
+
+test("GET /admin/api/devlogs/01-making-game-ore-feel-real returns devlog JSON and rejects unsafe slugs", async () => {
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith("/contents/views/devlogs/01-making-game-ore-feel-real.json")) {
+      return new Response(JSON.stringify({ slug: "01-making-game-ore-feel-real", title: "Making Game Ore Feel Real" }), {
+        status: 200,
+        headers: { ETag: '"devlogsha1"' },
+      });
+    }
+    throw new Error("unexpected fetch " + url);
+  };
+  try {
+    const headers = await authedHeaders();
+    const res = await worker.fetch(
+      new Request("https://cyborgshadow.com/admin/api/devlogs/01-making-game-ore-feel-real", { headers }),
+      env
+    );
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("ETag"), 'W/"devlogsha1"');
+    const j = await res.json();
+    assert.equal(j.slug, "01-making-game-ore-feel-real");
+
+    for (const bad of ["../secrets", "%2e%2e%2fsecrets", "BadSlug", "foo/bar", ""]) {
+      const badRes = await worker.fetch(
+        new Request(`https://cyborgshadow.com/admin/api/devlogs/${bad}`, { headers }),
+        env
+      );
+      assert.equal(badRes.status, 404, bad);
+    }
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("GET /admin/api/commands parses JSONL and returns empty array when 404", async () => {
+  const prevFetch = globalThis.fetch;
+  const cmdPath = currentMonthPath();
+  let mode = "missing";
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith(`/contents/${cmdPath}`)) {
+      if (mode === "missing") return new Response("Not Found", { status: 404 });
+      return new Response(
+        [
+          JSON.stringify({ command_id: "c1", type: "APPROVE", target_id: "a1" }),
+          "",
+          JSON.stringify({ command_id: "c2", type: "QA_VOTE", target_id: "qa-1" }),
+        ].join("\n"),
+        { status: 200, headers: { ETag: '"cmdsha1"' } }
+      );
+    }
+    throw new Error("unexpected fetch " + url);
+  };
+  try {
+    const headers = await authedHeaders();
+    const rMissing = await worker.fetch(new Request("https://cyborgshadow.com/admin/api/commands", { headers }), env);
+    assert.equal(rMissing.status, 200);
+    assert.deepEqual(await rMissing.json(), { commands: [] });
+
+    mode = "present";
+    const rOk = await worker.fetch(new Request("https://cyborgshadow.com/admin/api/commands", { headers }), env);
+    assert.equal(rOk.status, 200);
+    const j = await rOk.json();
+    assert.equal(j.commands.length, 2);
+    assert.equal(j.commands[1].command_id, "c2");
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("POST /admin/api/commands enforces CSRF Origin and Sec-Fetch-Site", async () => {
+  const headers = await authedHeaders({ "Content-Type": "application/json" });
+  const body = JSON.stringify({
+    command_id: "cmd-csrf",
+    type: "APPROVE",
+    target_id: "asset:1",
+    target_version: 1,
+    payload: {},
+  });
+
+  const badOrigin = await worker.fetch(
+    new Request("https://cyborgshadow.com/admin/api/commands", {
+      method: "POST",
+      headers: { ...headers, Origin: "https://evil.example" },
+      body,
+    }),
+    env
+  );
+  assert.equal(badOrigin.status, 403);
+
+  const crossSite = await worker.fetch(
+    new Request("https://cyborgshadow.com/admin/api/commands", {
+      method: "POST",
+      headers: { ...headers, Origin: "https://cyborgshadow.com", "Sec-Fetch-Site": "cross-site" },
+      body,
+    }),
+    env
+  );
+  assert.equal(crossSite.status, 403);
+});
+
+test("POST /admin/api/commands validates command body and type allowlist", async () => {
+  const headers = await authedHeaders({ "Content-Type": "application/json", Origin: "https://cyborgshadow.com" });
+  for (const invalid of [
+    {},
+    { command_id: "c1", type: "DROP_TABLE", target_id: "x" },
+    { command_id: "c1", type: "APPROVE", target_id: "" },
+    { command_id: "", type: "APPROVE", target_id: "x" },
+  ]) {
+    const res = await worker.fetch(
+      new Request("https://cyborgshadow.com/admin/api/commands", {
+        method: "POST",
+        headers,
+        body: JSON.stringify(invalid),
+      }),
+      env
+    );
+    assert.equal(res.status, 400);
+  }
+});
+
+test("POST /admin/api/commands deduplicates command_id and busts caches", async () => {
+  const prevFetch = globalThis.fetch;
+  const prevCaches = globalThis.caches;
+  const cmdPath = currentMonthPath();
+  let putCalled = false;
+  const existingLine = JSON.stringify({
+    command_id: "cmd-dup-1",
+    type: "APPROVE",
+    target_id: "art-1",
+    target_version: 2,
+    payload: {},
+  });
+  const deletedUrls = [];
+  globalThis.caches = {
+    default: {
+      match: async () => undefined,
+      put: async () => {},
+      delete: async (req) => {
+        deletedUrls.push(req.url);
+        return true;
+      },
+    },
+  };
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith(`/contents/${cmdPath}`)) {
+      if (!init?.method || init.method === "GET") {
+        return Response.json({
+          sha: "sha-existing",
+          content: Buffer.from(`${existingLine}\n`, "utf8").toString("base64"),
+        });
+      }
+      if (init.method === "PUT") {
+        putCalled = true;
+        return Response.json({ content: { name: cmdPath } });
+      }
+    }
+    throw new Error("unexpected fetch " + url);
+  };
+  try {
+    const headers = await authedHeaders({ "Content-Type": "application/json", Origin: "https://cyborgshadow.com" });
+    const res = await worker.fetch(
+      new Request("https://cyborgshadow.com/admin/api/commands", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          command_id: "cmd-dup-1",
+          type: "APPROVE",
+          target_id: "art-1",
+          target_version: 2,
+          payload: {},
+        }),
+      }),
+      env
+    );
+    assert.equal(res.status, 200);
+    const j = await res.json();
+    assert.equal(j.ok, true);
+    assert.equal(j.synced, "github");
+    assert.equal(j.command_id, "cmd-dup-1");
+    assert.equal(putCalled, false);
+    assert.ok(deletedUrls.includes("https://cyborgshadow.com/admin/api/commands"));
+    assert.ok(deletedUrls.includes("https://cyborgshadow.com/admin/api/views/pulse"));
+  } finally {
+    globalThis.fetch = prevFetch;
+    globalThis.caches = prevCaches;
+  }
+});
+
+test("POST /admin/api/commands retries up to 2 times on 409 Conflict", async () => {
+  const prevFetch = globalThis.fetch;
+  const cmdPath = currentMonthPath();
+  let getCount = 0;
+  let putCount = 0;
+  let lastPutBody = null;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith(`/contents/${cmdPath}`)) {
+      if (!init?.method || init.method === "GET") {
+        getCount += 1;
+        return Response.json({
+          sha: `sha-${getCount}`,
+          content: Buffer.from(`${JSON.stringify({ command_id: "c-old", type: "COMMENT", target_id: "t0" })}\n`, "utf8").toString("base64"),
+        });
+      }
+      if (init.method === "PUT") {
+        putCount += 1;
+        lastPutBody = JSON.parse(init.body);
+        if (putCount < 3) {
+          return new Response("Conflict", { status: 409 });
+        }
+        return Response.json({ content: { name: cmdPath } }, { status: 200 });
+      }
+    }
+    throw new Error("unexpected fetch " + url);
+  };
+  try {
+    const headers = await authedHeaders({
+      "Content-Type": "application/json",
+      Origin: "https://cyborgshadow.com",
+      "Sec-Fetch-Site": "same-origin",
+    });
+    const res = await worker.fetch(
+      new Request("https://cyborgshadow.com/admin/api/commands", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          command_id: "cmd-retry-win",
+          type: "APPROVE_GATE",
+          target_id: "gate-3",
+          target_version: 1,
+          payload: { note: "Ship it" },
+        }),
+      }),
+      env
+    );
+    assert.equal(res.status, 200);
+    const j = await res.json();
+    assert.equal(j.ok, true);
+    assert.equal(j.synced, "github");
+    assert.equal(j.command_id, "cmd-retry-win");
+    assert.equal(getCount, 3);
+    assert.equal(putCount, 3);
+    assert.equal(lastPutBody.sha, "sha-3");
+    const savedLines = Buffer.from(lastPutBody.content, "base64").toString("utf8").trim().split("\n");
+    assert.equal(savedLines.length, 2);
+    assert.equal(JSON.parse(savedLines[1]).command_id, "cmd-retry-win");
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("POST /admin/api/commands falls back to local_only when DATA_TOKEN is read-only (403/404 on PUT)", async () => {
+  const prevFetch = globalThis.fetch;
+  const cmdPath = currentMonthPath();
+  for (const putStatus of [403, 404]) {
+    globalThis.fetch = async (url, init) => {
+      if (String(url).endsWith(`/contents/${cmdPath}`)) {
+        if (!init?.method || init.method === "GET") {
+          return new Response("Not Found", { status: 404 });
+        }
+        if (init.method === "PUT") {
+          return new Response("Forbidden", { status: putStatus });
+        }
+      }
+      throw new Error("unexpected fetch " + url);
+    };
+    try {
+      const headers = await authedHeaders({ "Content-Type": "application/json", Origin: "https://cyborgshadow.com" });
+      const res = await worker.fetch(
+        new Request("https://cyborgshadow.com/admin/api/commands", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            command_id: `cmd-ro-${putStatus}`,
+            type: "PIN_PRIORITY",
+            target_id: "kb-101",
+            target_version: 1,
+            payload: { pinned: true },
+          }),
+        }),
+        env
+      );
+      assert.equal(res.status, 200);
+      const j = await res.json();
+      assert.deepEqual(j, {
+        ok: true,
+        synced: "local_only",
+        needs_write_scope: true,
+        command_id: `cmd-ro-${putStatus}`,
+        message: "Saved on device. Grant Contents: Read & Write on DATA_TOKEN to sync directly to GitHub.",
+      });
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  }
+});
+
+test("GET /admin/thumbs/* sets private immutable Cache-Control after auth and keeps 404 no-store", async () => {
+  const headers = await authedHeaders();
+  const okRes = await worker.fetch(
+    new Request("https://cyborgshadow.com/admin/thumbs/g1_story_intro1.jpg", { headers }),
+    env
+  );
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.headers.get("Cache-Control"), "private, max-age=604800, immutable");
+  assert.equal(okRes.headers.get("X-Robots-Tag"), "noindex, nofollow");
+
+  const missingRes = await worker.fetch(
+    new Request("https://cyborgshadow.com/admin/thumbs/missing.jpg", { headers }),
+    env
+  );
+  assert.equal(missingRes.status, 404);
+  assert.equal(missingRes.headers.get("Cache-Control"), "private, no-store");
+});

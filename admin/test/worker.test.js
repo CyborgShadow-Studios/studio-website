@@ -21,7 +21,7 @@ globalThis.fetch = async (url, init) => {
 const setCookies = (r) => r.headers.getSetCookie();
 
 test("anonymous gets the sign-in page, not the brain", async () => {
-  for (const p of ["/admin", "/admin/", "/admin/index.html", "/admin/brain.js", "/admin/img/pilot.jpg"]) {
+  for (const p of ["/admin", "/admin/", "/admin/index.html", "/admin/brain.js", "/admin/img/pilot.jpg", "/admin/thumbs/g1_story_intro1.jpg"]) {
     const r = await worker.fetch(req(p), env);
     assert.equal(r.status, 401, p);
     assert.match(await r.text(), /Sign in with GitHub/);
@@ -30,6 +30,12 @@ test("anonymous gets the sign-in page, not the brain", async () => {
   assert.equal(api.status, 401);
   const dirApi = await worker.fetch(req("/admin/api/director"), env);
   assert.equal(dirApi.status, 401);
+  const fbApi = await worker.fetch(new Request("https://cyborgshadow.com/admin/api/feedback", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ target_type: "asset", target_id: "x", status: "approved" }),
+  }), env);
+  assert.equal(fbApi.status, 401);
 });
 
 test("non-admin paths on the route 404", async () => {
@@ -174,4 +180,98 @@ test("/admin/api/director returns director.json alongside state.json and project
   } finally {
     globalThis.fetch = prevFetch;
   }
+});
+
+test("POST /admin/api/feedback appends to feedback_inbox.json on GitHub when token has write scope", async () => {
+  const prevFetch = globalThis.fetch;
+  let putBody = null;
+  const existingInbox = [{ id: "fb-old", target_type: "asset", target_id: "asset:old.png", status: "approved", note: "", timestamp: "2026-12-16T00:00:00Z", author: "Brandon (Mobile)" }];
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith("/contents/feedback_inbox.json")) {
+      if (!init?.method || init.method === "GET") {
+        return Response.json({
+          sha: "sha123",
+          content: Buffer.from(JSON.stringify(existingInbox), "utf8").toString("base64"),
+        });
+      }
+      if (init.method === "PUT") {
+        putBody = JSON.parse(init.body);
+        return Response.json({ content: { name: "feedback_inbox.json" } }, { status: 200 });
+      }
+    }
+    return prevFetch(url, init);
+  };
+  try {
+    const c = await makeSession(env, 4975019);
+    const res = await worker.fetch(new Request("https://cyborgshadow.com/admin/api/feedback", {
+      method: "POST",
+      headers: { Cookie: "cs_admin=" + c, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        target_type: "asset",
+        target_id: "asset:Games/Tobins-Cave-2D/Assets/CaveMiner/Resources/Art/story_intro1.png",
+        status: "locked_canon",
+        note: "Tobin carbide lamp looks great!",
+      }),
+    }), env);
+    assert.equal(res.status, 200);
+    const j = await res.json();
+    assert.equal(j.ok, true);
+    assert.equal(j.synced, "github");
+    assert.equal(j.entry.author, "Brandon (Mobile)");
+    assert.equal(j.entry.status, "locked_canon");
+    assert.equal(putBody.sha, "sha123");
+    const saved = JSON.parse(Buffer.from(putBody.content, "base64").toString("utf8"));
+    assert.equal(saved.length, 2);
+    assert.equal(saved[1].note, "Tobin carbide lamp looks great!");
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("POST /admin/api/feedback falls back to local_queue when DATA_TOKEN lacks write scope", async () => {
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith("/contents/feedback_inbox.json")) {
+      if (!init?.method || init.method === "GET") {
+        return new Response("Not Found", { status: 404 });
+      }
+      if (init.method === "PUT") {
+        return new Response("Resource not accessible by personal access token", { status: 403 });
+      }
+    }
+    return prevFetch(url, init);
+  };
+  try {
+    const c = await makeSession(env, 4975019);
+    const res = await worker.fetch(new Request("https://cyborgshadow.com/admin/api/feedback", {
+      method: "POST",
+      headers: { Cookie: "cs_admin=" + c, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        target_type: "devblog",
+        target_id: "blog-2026-12-16-01",
+        status: "needs_edit",
+        note: "Tighten the opening paragraph.",
+      }),
+    }), env);
+    assert.equal(res.status, 200);
+    const j = await res.json();
+    assert.equal(j.ok, true);
+    assert.equal(j.synced, "local_queue");
+    assert.match(j.hint, /Contents: Read & Write/);
+    assert.equal(j.entry.author, "Brandon (Mobile)");
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("POST /admin/api/feedback validates required fields", async () => {
+  const c = await makeSession(env, 4975019);
+  const res = await worker.fetch(new Request("https://cyborgshadow.com/admin/api/feedback", {
+    method: "POST",
+    headers: { Cookie: "cs_admin=" + c, "Content-Type": "application/json" },
+    body: JSON.stringify({ target_type: "asset" }),
+  }), env);
+  assert.equal(res.status, 400);
+  const j = await res.json();
+  assert.equal(j.ok, false);
 });

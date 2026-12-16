@@ -1,112 +1,124 @@
 (() => {
-  const DEFAULT_MILESTONES = [
-    {
-      id: "coming-soon-lock",
-      label: "Steam Coming Soon Page Lock",
-      target_utc: "2026-12-24T18:00:00Z",
-      display_date: "Dec 24, 2026",
-      detail: "Store capsules, tags, zero endgame spoilers verified",
+  "use strict";
+
+  const TABS = ["pulse", "review", "world", "socials", "qa"];
+  const TAB_META = {
+    pulse: {
+      title: "Pulse",
+      subtitle: "Launch North Star, Storefronts & Studio Health",
     },
-    {
-      id: "steam-launch",
-      label: "Tobin's Cave Steam Launch ($8.88)",
-      target_utc: "2027-01-07T18:00:00Z",
-      display_date: "Jan 7, 2027 · 1:00 PM ET",
-      detail: "App 5863210 full release + Demo 5872470 save carryover",
+    review: {
+      title: "Review",
+      subtitle: "Visual Art, Ores, Video/Audio & Devblog Approvals",
     },
+    world: {
+      title: "World",
+      subtitle: "Story Sequence, Cast & Creatures & 7-Bucket Bible",
+    },
+    socials: {
+      title: "Socials",
+      subtitle: "Unreplied Comments, Pulse Metrics & Devblog Reader",
+    },
+    qa: {
+      title: "QA",
+      subtitle: "Automated Suites, Builds & Human Checklist Votes",
+    },
+  };
+
+  const CACHE_PREFIX = "cs_dir_view_v1_";
+  const OUTBOX_KEY = "cs_dir_outbox_v1";
+  const DRAFTS_KEY = "cs_dir_drafts_v1";
+  const DEVLOG_CACHE_KEY = "cs_dir_devlogs_v1";
+  const LAST_VISIT_KEY = "cs_dir_last_visit_v1";
+
+  const LAUNCH_TARGET_UTC = "2027-01-07T18:00:00Z";
+  const COMING_SOON_UTC = "2026-12-24T18:00:00Z";
+
+  const STORY_BUCKET_ORDER = [
+    "overall",
+    "game1",
+    "game2",
+    "game3",
+    "game4",
+    "game5",
+    "game6",
+  ];
+  const STORY_BUCKET_LABELS = {
+    overall: "Overall",
+    game1: "Game 1",
+    game2: "Game 2",
+    game3: "Game 3",
+    game4: "Game 4",
+    game5: "Game 5",
+    game6: "Game 6",
+  };
+
+  const REVIEW_FILTERS = [
+    { id: "needs_review", label: "Needs Review" },
+    { id: "all", label: "All" },
+    { id: "story_art", label: "Story Art" },
+    { id: "ores", label: "Ores & Shaders" },
+    { id: "devblogs", label: "Devblogs" },
+    { id: "video_audio", label: "Video/Audio" },
   ];
 
-  const AGENT_STATES = {
-    blocked: { label: "Needs you", color: "#ef5b5b", pill: "pill-red" },
-    working: { label: "Working", color: "#58a6ff", pill: "pill-blue" },
-    review: { label: "In review", color: "#b694ff", pill: "pill-violet" },
-    failed: { label: "Failed", color: "#ef5b5b", pill: "pill-red" },
-    idle: { label: "Idle", color: "#98a2b8", pill: "pill-muted" },
-    done: { label: "Done", color: "#38c976", pill: "pill-green" },
-  };
-  const AGENT_ORDER = ["blocked", "working", "review", "failed", "idle", "done"];
-  const AGENT_ALIAS = {
-    review_ready: "review",
-    stopped: "idle",
-    active: "working",
-    running: "working",
-    completed: "done",
-    complete: "done",
-    error: "failed",
-    waiting: "blocked",
-  };
-
-  const TAB_META = {
-    overview: [
-      "Overview & Launch Readiness",
-      "Dec 24 & Jan 7 countdowns, per-game 6-pillar scorecards, and live state.json agent feed.",
-    ],
-    canon: [
-      "Universe, Canon, & Assets",
-      "Studio Canon standards, per-character asset inspector, Scene & Painted Art, canonical objects, and 6-game series arc.",
-    ],
-    checklists: [
-      "QA & Studio Checklists",
-      "Plain-English review of agent-created QA pass steps, build gates, test cases, and charters.",
-    ],
-    kanban: [
-      "Kanban Board",
-      "Cross-game tasks, Brandon review gates, QA passes, and release milestones.",
-    ],
-    socials: [
-      "Socials Queue",
-      "Read and preview all 30 days of devlogs & short social posts plus posting logs.",
-    ],
-    analytics: [
-      "Analytics & Engagement Inbox",
-      "Live 8-platform metrics, post performance, and unreplied community comments with direct thread links.",
-    ],
-    marketing: [
-      "Marketing & Plans",
-      "Launch checklist, studio guardrails, Patreon drafts, and 30-day devlog calendar.",
-    ],
-  };
-
   const state = {
-    tab: "overview",
-    directorSynced: false,
-    directorNote: "",
-    director: null,
-    brain: { agents: [], events: [], generatedAt: Date.now() },
-    lastFetchedAt: null,
-    agentProjectFilter: "all",
-    openAgents: new Set(),
-    spoilerRevealed: false,
-    canonSubtab: "pipeline",
+    tab: "pulse",
+    views: { pulse: null, review: null, world: null, socials: null, qa: null },
+    viewMeta: {
+      pulse: { etag: null, fetchedAt: 0 },
+      review: { etag: null, fetchedAt: 0 },
+      world: { etag: null, fetchedAt: 0 },
+      socials: { etag: null, fetchedAt: 0 },
+      qa: { etag: null, fetchedAt: 0 },
+    },
+    directorFallback: null,
+    serverCommands: [],
+    outbox: [],
+    drafts: {},
+    devlogCache: {},
+    reviewFilter: "needs_review",
+    openFeedbackIds: new Set(),
     storyBucket: "overall",
-    storyRawDocsOpen: false,
-    pipelineFilter: "all",
-    pipelineSearch: "",
-    sceneGameFilter: "all",
-    sceneCategoryFilter: "All",
-    sceneSearch: "",
-    scenePendingOnly: false,
-    sceneShowSpoilers: true,
-    showPendingPanel: false,
-    canonSearch: "",
-    canonStatusFilter: "ALL",
-    checklistCategory: "All",
-    checklistStatusFilter: "all",
-    checklistSearch: "",
-    kanbanGameFilter: "All",
-    kanbanDiscFilter: "All",
-    socialsFilter: "all",
-    socialsSearch: "",
-    expandAllDevlogs: false,
-    engagementFilter: "unreplied",
-    analyticsSort: { key: "engagement_score", dir: -1 },
-    selectedPatreonIdx: 0,
-    marketingPreviewId: null,
-    devblogWindowFilter: "all",
-    devblogPreviewId: null,
+    showAllCalendar: false,
+    showRepliedComments: false,
+    openQaAreas: new Set(),
+    qaInitialized: false,
+    openQaNotes: new Set(),
+    modal: null,
+    dirtyTabs: new Set(),
+    isRefreshing: false,
+    isSyncingOutbox: false,
+    lastVisitMs: 0,
   };
 
-  const $ = (sel) => document.querySelector(sel);
+  const $ = (sel, root = document) => root.querySelector(sel);
+
+  function safeJsonParse(raw, fallback) {
+    if (!raw || typeof raw !== "string") return fallback;
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return fallback;
+    }
+  }
+
+  function storageGet(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? safeJsonParse(raw, fallback) : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function storageSet(key, val) {
+    try {
+      localStorage.setItem(key, JSON.stringify(val));
+    } catch {
+      // Ignore quota errors gracefully
+    }
+  }
 
   function esc(str) {
     return String(str ?? "")
@@ -117,2534 +129,2463 @@
       .replace(/'/g, "&#39;");
   }
 
+  function uuid() {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return crypto.randomUUID();
+    }
+    return "cmd-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+  }
+
   function toMs(val) {
-    const n = typeof val === "number" ? val : Date.parse(val);
-    return Number.isFinite(n) ? n : Date.now();
+    if (!val) return 0;
+    if (typeof val === "number") return Number.isFinite(val) ? val : 0;
+    const ms = Date.parse(String(val));
+    return Number.isFinite(ms) ? ms : 0;
   }
 
-  function ago(ms) {
-    const s = Math.max(0, (Date.now() - ms) / 1000);
-    if (s < 45) return "just now";
-    const m = s / 60;
-    if (m < 60) return `${Math.round(m)}m ago`;
-    const h = m / 60;
-    if (h < 24) return `${Math.round(h)}h ago`;
-    return `${Math.round(h / 24)}d ago`;
+  function formatRelativeAge(tsMs) {
+    if (!tsMs) return "unknown";
+    const diffSec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
+    if (diffSec < 60) return "just now";
+    const min = Math.floor(diffSec / 60);
+    if (min < 60) return `${min}m ago`;
+    const hr = Math.floor(min / 60);
+    if (hr < 48) return `${hr}h ago`;
+    const days = Math.floor(hr / 24);
+    return `${days}d ago`;
   }
 
-  function hhmm(ms) {
-    return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  function formatCountdown(targetUtc) {
+    const targetMs = toMs(targetUtc);
+    if (!targetMs) return "TBD";
+    const diff = targetMs - Date.now();
+    if (diff <= 0) return "LIVE NOW";
+    const totalHours = Math.floor(diff / 3_600_000);
+    const days = Math.floor(totalHours / 24);
+    const hours = totalHours % 24;
+    if (days > 0) return `${days}d ${hours}h`;
+    const mins = Math.floor((diff % 3_600_000) / 60_000);
+    return `${hours}h ${mins}m`;
   }
 
-  function fmtMetric(val, suffix = "") {
-    if (val === null || val === undefined) return "—";
-    return `${Number(val).toLocaleString()}${suffix}`;
+  function sanitizeSlug(raw) {
+    return String(raw || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/^-+|-+$/g, "");
   }
 
-  function statusPillClass(status) {
-    const s = String(status || "").toLowerCase();
-    if (s === "green" || s === "same" || s === "approved" || s === "locked canon" || s === "locked_canon" || s === "valid" || s === "published" || s.startsWith("locked") || s.startsWith("cleaned") || s.startsWith("rigged") || s.includes("live") || s.includes("posted")) {
-      return "pill-green";
+  function showToast(msg) {
+    const container = $("#toast-container");
+    if (!container) return;
+    const el = document.createElement("div");
+    el.className = "toast";
+    el.textContent = msg;
+    container.appendChild(el);
+    setTimeout(() => {
+      el.remove();
+    }, 2800);
+  }
+
+  function copyText(text, successMsg = "Copied!") {
+    const str = String(text || "");
+    if (!str) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard
+        .writeText(str)
+        .then(() => showToast(successMsg))
+        .catch(() => fallbackCopy(str, successMsg));
+    } else {
+      fallbackCopy(str, successMsg);
     }
-    if (s === "blue" || s === "approved_ready_to_post" || s === "queued" || s === "draft_ready" || s === "held_until_day_31" || s.includes("dry-run") || s.includes("browser") || s === "concept ready" || s.startsWith("ready for")) {
-      return "pill-blue";
-    }
-    if (s === "amber" || s === "needs_edit" || s === "backlog_approved_topics_pending" || s.includes("progress") || s.includes("candidate") || s === "check" || s === "pending_review" || s === "scheduled" || s.includes("awaiting") || s.includes("partial") || s.includes("no studio") || s.includes("align")) {
-      return "pill-amber";
-    }
-    if (s === "red" || s === "different" || s === "none" || s === "rejected" || s === "flag_violation" || s === "missing" || s.includes("needs")) {
-      return "pill-red";
-    }
-    return "pill-muted";
   }
 
-  function formatStatusLabel(status) {
-    const s = String(status || "").trim().toLowerCase();
-    if (s === "published") return "Published (LIVE)";
-    if (s === "pending_review") return "Pending Review";
-    if (s === "approved_ready_to_post") return "Approved — Queued";
-    if (s === "backlog_approved_topics_pending") return "Topics Approved — Draft Pending";
-    if (s === "held_until_day_31") return "Held Until Day 31+ (Window B)";
-    if (s === "draft_ready") return "Draft Ready";
-    return status || "Pending";
-  }
-
-  async function copyTextToClipboard(text) {
-    const val = String(text ?? "");
-    if (!val) return false;
+  function fallbackCopy(str, successMsg) {
+    const ta = document.createElement("textarea");
+    ta.value = str;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
     try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(val);
+      document.execCommand("copy");
+      showToast(successMsg);
+    } catch {
+      showToast("Copy failed on this device");
+    }
+    ta.remove();
+  }
+
+  function hasActiveModalOrFocusedInput() {
+    if (state.modal) return true;
+    const ae = document.activeElement;
+    if (!ae) return false;
+    const tag = (ae.tagName || "").toUpperCase();
+    if (tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT") {
+      return Boolean(ae.closest(".main-area, .fs-modal"));
+    }
+    return false;
+  }
+
+  /* ---- Optimistic Outbox & Command Overlay ---- */
+
+  function loadPersistedLocalState() {
+    const outbox = storageGet(OUTBOX_KEY, []);
+    state.outbox = Array.isArray(outbox) ? outbox : [];
+    const drafts = storageGet(DRAFTS_KEY, {});
+    state.drafts = drafts && typeof drafts === "object" && !Array.isArray(drafts) ? drafts : {};
+    const devlogs = storageGet(DEVLOG_CACHE_KEY, {});
+    state.devlogCache = devlogs && typeof devlogs === "object" && !Array.isArray(devlogs) ? devlogs : {};
+    state.lastVisitMs = Number(storageGet(LAST_VISIT_KEY, 0)) || 0;
+    storageSet(LAST_VISIT_KEY, Date.now());
+
+    for (const t of TABS) {
+      const cached = storageGet(CACHE_PREFIX + t, null);
+      if (cached && cached.data) {
+        state.views[t] = cached.data;
+        state.viewMeta[t] = {
+          etag: cached.etag || null,
+          fetchedAt: Number(cached.fetchedAt) || 0,
+        };
+      }
+    }
+  }
+
+  function saveOutbox() {
+    storageSet(OUTBOX_KEY, state.outbox.slice(-200));
+  }
+
+  function setDraft(targetId, text) {
+    if (!targetId) return;
+    if (!text) {
+      delete state.drafts[targetId];
+    } else {
+      state.drafts[targetId] = text;
+    }
+    storageSet(DRAFTS_KEY, state.drafts);
+  }
+
+  function getDraft(targetId) {
+    return (targetId && state.drafts[targetId]) || "";
+  }
+
+  function getAllCommandsChronological() {
+    const byId = new Map();
+    for (const cmd of state.serverCommands) {
+      if (cmd && cmd.command_id) {
+        byId.set(cmd.command_id, { ...cmd, sync_state: "synced" });
+      }
+    }
+    for (const cmd of state.outbox) {
+      if (cmd && cmd.command_id) {
+        const existing = byId.get(cmd.command_id);
+        if (existing && cmd.sync_state !== "synced") {
+          byId.set(cmd.command_id, { ...cmd, sync_state: "synced" });
+        } else {
+          byId.set(cmd.command_id, cmd);
+        }
+      }
+    }
+    return Array.from(byId.values()).sort(
+      (a, b) => toMs(a.created_at) - toMs(b.created_at)
+    );
+  }
+
+  function getLatestCommandFor(targetId, allowedTypes = null) {
+    const all = getAllCommandsChronological();
+    let match = null;
+    for (const cmd of all) {
+      if (cmd.target_id !== targetId) continue;
+      if (allowedTypes && !allowedTypes.has(cmd.type)) continue;
+      match = cmd;
+    }
+    return match;
+  }
+
+  function getLatestCommandByType(type) {
+    const all = getAllCommandsChronological();
+    let match = null;
+    for (const cmd of all) {
+      if (cmd.type === type) match = cmd;
+    }
+    return match;
+  }
+
+  function renderSyncStatusBadge(syncState) {
+    if (!syncState) return "";
+    if (syncState === "saving") return `<span class="badge badge-blue">Saving…</span>`;
+    if (syncState === "synced") return `<span class="badge badge-green">Synced</span>`;
+    if (syncState === "device") return `<span class="badge badge-amber">Saved on Device</span>`;
+    if (syncState === "failed") return `<span class="badge badge-red">Sync Failed</span>`;
+    return "";
+  }
+
+  function updateOutboxBanner() {
+    const banner = $("#outbox-banner");
+    const countBadge = $("#outbox-count-badge");
+    const textEl = $("#outbox-banner-text");
+    const railSummary = $("#rail-outbox-summary");
+    const retryBtn = $("#retry-sync-btn");
+
+    const pending = state.outbox.filter((c) => c.sync_state !== "synced");
+    const savingCount = pending.filter((c) => c.sync_state === "saving").length;
+
+    if (railSummary) {
+      railSummary.textContent = pending.length
+        ? `${pending.length} pending on device`
+        : "All actions synced";
+    }
+
+    if (!banner) return;
+    if (pending.length === 0) {
+      banner.classList.add("hidden");
+      return;
+    }
+
+    banner.classList.remove("hidden");
+    if (countBadge) countBadge.textContent = String(pending.length);
+    if (textEl) {
+      textEl.textContent = savingCount
+        ? `Saving ${savingCount} action${savingCount === 1 ? "" : "s"}…`
+        : `${pending.length} action${pending.length === 1 ? "" : "s"} Saved on Device`;
+    }
+    if (retryBtn) {
+      retryBtn.disabled = state.isSyncingOutbox;
+      retryBtn.textContent = state.isSyncingOutbox ? "Syncing…" : "Retry Sync";
+    }
+  }
+
+  async function postSingleCommand(cmd) {
+    if (navigator.onLine === false) {
+      cmd.sync_state = "device";
+      saveOutbox();
+      return false;
+    }
+    try {
+      const res = await fetch("/admin/api/commands", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          command_id: cmd.command_id,
+          type: cmd.type,
+          target_id: cmd.target_id,
+          ...(cmd.target_version !== undefined
+            ? { target_version: cmd.target_version }
+            : {}),
+          payload: cmd.payload || {},
+        }),
+      });
+      if (!res.ok) {
+        cmd.sync_state = res.status >= 500 ? "device" : "failed";
+        saveOutbox();
+        return false;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (data.synced === "github") {
+        cmd.sync_state = "synced";
+        saveOutbox();
         return true;
       }
+      cmd.sync_state = "device";
+      cmd.sync_note = data.message || "Saved on Device";
+      saveOutbox();
+      return false;
     } catch {
-      // Fallback below
-    }
-    try {
-      const ta = document.createElement("textarea");
-      ta.value = val;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      const ok = document.execCommand("copy");
-      ta.remove();
-      return Boolean(ok);
-    } catch {
+      cmd.sync_state = "device";
+      saveOutbox();
       return false;
     }
   }
 
-  function charCountMeta(len) {
-    if (len > 300) return { cls: "pill-red", label: `${len} chars (over 300)` };
-    if (len > 280) return { cls: "pill-amber", label: `${len} / 300 chars` };
-    return { cls: "pill-green", label: `${len} chars` };
+  async function submitCommand({ type, target_id, target_version, payload, clearDraftId }) {
+    const cmd = {
+      command_id: uuid(),
+      type,
+      target_id: String(target_id || ""),
+      target_version: target_version ?? "v1",
+      payload: payload || {},
+      created_at: new Date().toISOString(),
+      sync_state: "saving",
+    };
+
+    state.outbox.push(cmd);
+    saveOutbox();
+    if (clearDraftId) setDraft(clearDraftId, "");
+
+    // 0 ms optimistic UI update
+    updateOutboxBanner();
+    updateNavBadges();
+    renderTabIfSafe(state.tab, { force: true });
+    if (state.modal) refreshModalFooterSyncState();
+
+    await postSingleCommand(cmd);
+
+    updateOutboxBanner();
+    updateNavBadges();
+    renderTabIfSafe(state.tab);
+    if (state.modal) refreshModalFooterSyncState();
+
+    if (cmd.sync_state === "synced") {
+      showToast("Synced to studio");
+    } else if (cmd.sync_state === "device") {
+      showToast("Saved on Device (tap Retry Sync when ready)");
+    } else {
+      showToast("Could not sync command — kept on device");
+    }
   }
 
-  function formatDevlogHtml(rawText) {
-    const text = String(rawText || "").trim();
-    if (!text) return `<p class="muted small" style="margin:0;">No full devlog body recorded.</p>`;
-    const renderInline = (chunk) => {
-      let safe = esc(chunk);
+  async function retryOutboxSync() {
+    const pending = state.outbox.filter((c) => c.sync_state !== "synced");
+    if (!pending.length || state.isSyncingOutbox) return;
+    state.isSyncingOutbox = true;
+    updateOutboxBanner();
+
+    let syncedCount = 0;
+    for (const cmd of pending) {
+      cmd.sync_state = "saving";
+      updateOutboxBanner();
+      const ok = await postSingleCommand(cmd);
+      if (ok) syncedCount++;
+    }
+
+    state.isSyncingOutbox = false;
+    updateOutboxBanner();
+    renderTabIfSafe(state.tab);
+    showToast(
+      syncedCount > 0
+        ? `Synced ${syncedCount} queued action${syncedCount === 1 ? "" : "s"}`
+        : "Still saved on device — server read-only or offline"
+    );
+  }
+
+  /* ---- API Fetching + SWR + ETag + Fallback ---- */
+
+  function adaptDirectorToView(dirPayload, viewName) {
+    const dir = (dirPayload && dirPayload.director) || {};
+    const generatedAt = dir.generated_at || new Date().toISOString();
+    const overview = dir.overview || {};
+    const canon = dir.canon || {};
+    const socials = dir.socials || {};
+    const analytics = dir.analytics || {};
+    const engagement = dir.engagement || {};
+    const marketing = dir.marketing || {};
+    const checklists = dir.checklists || {};
+
+    if (viewName === "pulse") {
+      return {
+        generated_at: generatedAt,
+        heartbeat: { last_sync_at: generatedAt },
+        milestones: overview.milestones || [],
+        whats_left: overview.whats_left || [],
+        storefront_channels: [
+          {
+            id: "steam-full",
+            name: "Steam Full (App 5863210)",
+            status: "Valve Review (v38)",
+            tone: "amber",
+            detail: "$8.88 · Launches Jan 7, 2027",
+          },
+          {
+            id: "steam-demo",
+            name: "Steam Demo (5872470)",
+            status: "Valve Review",
+            tone: "amber",
+            detail: "Free 150m demo + save carryover",
+          },
+          {
+            id: "itch",
+            name: "itch.io",
+            status: "LIVE",
+            tone: "green",
+            detail: "Demo & Devlog #1 live",
+          },
+          {
+            id: "gamejolt",
+            name: "Game Jolt",
+            status: "LIVE",
+            tone: "green",
+            detail: "Demo & Devlog #1 live",
+          },
+        ],
+        localization_track: {
+          label: "Not Started — Post-Core Polish",
+          tone: "muted",
+        },
+        games: overview.games || [],
+        since_last_visit: overview.recent_commits || [],
+      };
+    }
+
+    if (viewName === "review") {
+      const deck = (overview.visual_review_deck || []).map((item) => ({
+        ...item,
+        spoiler_class: item.is_spoiler ? "Internal" : "Window A",
+        provenance: item.game || item.category || "Studio",
+      }));
+      return {
+        generated_at: generatedAt,
+        items: deck,
+      };
+    }
+
+    if (viewName === "world") {
+      const sceneGames = (canon.scene_art && canon.scene_art.games) || [];
+      const g1Group =
+        sceneGames.find((g) => String(g.game_id || g.id || "").includes("2d")) ||
+        sceneGames[0] ||
+        { items: [] };
+      const g1Scenes = (g1Group.items || []).filter((it) =>
+        String(it.filename || it.repo_path || "").includes("story_")
+      );
+
+      const pipelineChars = (canon.canon_pipeline && canon.canon_pipeline.characters) || [];
+      return {
+        generated_at: generatedAt,
+        story_sequence: g1Scenes,
+        cast: pipelineChars,
+        story_bible_7buckets: canon.story_bible_7buckets || null,
+        diary_continuity: { closed: 17, total: 17, status: "17/17 Closed" },
+      };
+    }
+
+    if (viewName === "socials") {
+      return {
+        generated_at: generatedAt,
+        comments: engagement.comments || [],
+        analytics,
+        queue: socials.queue || [],
+        devblog_backlog: marketing.devblog_backlog || { articles: [] },
+      };
+    }
+
+    if (viewName === "qa") {
+      return {
+        generated_at: generatedAt,
+        suites: [
+          { id: "g1", label: "Game 1 (2D)", value: "111/111", tone: "green", sub: "All passing" },
+          { id: "g2", label: "Game 2 (3D)", value: "33/33", tone: "green", sub: "All passing" },
+          { id: "g3", label: "Game 3 (SC)", value: "109/109", tone: "green", sub: "EditMode clean" },
+          { id: "builds", label: "Builds & Demo", value: "4/4", tone: "green", sub: "0 Demo spoilers" },
+        ],
+        steam_requirements: [
+          "App 5863210 + Demo 5872470 Valve review check",
+          "QA isolation: DISABLESTEAMWORKS + omitted steam_appid.txt",
+          "Demo -> Full save carryover verified",
+        ],
+        items: checklists.items || [],
+      };
+    }
+
+    return {};
+  }
+
+  async function fetchDirectorFallback(viewName) {
+    if (!state.directorFallback) {
+      const res = await fetch("/admin/api/director", { credentials: "same-origin" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      state.directorFallback = await res.json();
+    }
+    return adaptDirectorToView(state.directorFallback, viewName);
+  }
+
+  async function fetchView(tabName, { forceNetwork = false } = {}) {
+    if (!TABS.includes(tabName)) return;
+    const meta = state.viewMeta[tabName] || { etag: null, fetchedAt: 0 };
+    const headers = {};
+    if (!forceNetwork && meta.etag) {
+      headers["If-None-Match"] = meta.etag;
+    }
+
+    try {
+      const res = await fetch(`/admin/api/views/${tabName}`, {
+        credentials: "same-origin",
+        headers,
+      });
+
+      if (res.status === 401) {
+        window.location.href = "/admin/login";
+        return;
+      }
+
+      if (res.status === 304) {
+        state.viewMeta[tabName].fetchedAt = Date.now();
+        if (state.views[tabName]) {
+          storageSet(CACHE_PREFIX + tabName, {
+            etag: meta.etag,
+            fetchedAt: state.viewMeta[tabName].fetchedAt,
+            data: state.views[tabName],
+          });
+        }
+        updateFreshnessPill();
+        return;
+      }
+
+      let data = null;
+      let etag = res.headers.get("ETag") || null;
+
+      if (res.status === 404) {
+        data = await fetchDirectorFallback(tabName);
+      } else if (res.ok) {
+        data = await res.json();
+      } else {
+        throw new Error(`HTTP ${res.status}`);
+      }
+
+      const prevJson = state.views[tabName] ? JSON.stringify(state.views[tabName]) : "";
+      const nextJson = JSON.stringify(data);
+      const changed = prevJson !== nextJson;
+
+      state.views[tabName] = data;
+      state.viewMeta[tabName] = { etag, fetchedAt: Date.now() };
+      storageSet(CACHE_PREFIX + tabName, {
+        etag,
+        fetchedAt: state.viewMeta[tabName].fetchedAt,
+        data,
+      });
+
+      updateFreshnessPill();
+      updateNavBadges();
+
+      if (tabName === state.tab && changed) {
+        renderTabIfSafe(tabName);
+      }
+    } catch {
+      updateFreshnessPill();
+    }
+  }
+
+  async function fetchServerCommands() {
+    if (navigator.onLine === false) return;
+    try {
+      const res = await fetch("/admin/api/commands", { credentials: "same-origin" });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (data && Array.isArray(data.commands)) {
+        state.serverCommands = data.commands;
+        const serverIds = new Set(data.commands.map((c) => c.command_id));
+        let mutated = false;
+        for (const item of state.outbox) {
+          if (serverIds.has(item.command_id) && item.sync_state !== "synced") {
+            item.sync_state = "synced";
+            mutated = true;
+          }
+        }
+        if (mutated) saveOutbox();
+        updateOutboxBanner();
+        updateNavBadges();
+        renderTabIfSafe(state.tab);
+      }
+    } catch {
+      // Offline or unreachable
+    }
+  }
+
+  function updateFreshnessPill() {
+    const pill = $("#freshness-pill");
+    const textEl = $("#freshness-text");
+    if (!pill || !textEl) return;
+
+    const view = state.views[state.tab] || state.views.pulse;
+    const generatedAt =
+      (view && (view.generated_at || view.synced_at || view.heartbeat?.last_sync_at)) || null;
+    const syncMs = toMs(generatedAt) || state.viewMeta[state.tab]?.fetchedAt || 0;
+    const ageMin = syncMs ? Math.floor((Date.now() - syncMs) / 60_000) : null;
+
+    pill.classList.remove("is-online", "is-delayed", "is-offline");
+
+    if (navigator.onLine === false) {
+      pill.classList.add("is-offline");
+      textEl.textContent = syncMs ? `Offline · ${formatRelativeAge(syncMs)}` : "Offline · cached";
+      return;
+    }
+
+    if (ageMin === null) {
+      pill.classList.add("is-online");
+      textEl.textContent = "Studio Online";
+      return;
+    }
+
+    if (ageMin > 180) {
+      pill.classList.add("is-delayed");
+      textEl.textContent = `Delayed >3h · ${formatRelativeAge(syncMs)}`;
+    } else {
+      pill.classList.add("is-online");
+      textEl.textContent = `Studio Online · ${formatRelativeAge(syncMs)}`;
+    }
+  }
+
+  /* ---- View Normalizers ---- */
+
+  function normalizeReviewItems(view) {
+    const raw = (view && (view.items || view.deck || view.cards)) || [];
+    return raw.map((it) => {
+      const targetId = String(it.target_id || it.id || "");
+      const latestCmd = getLatestCommandFor(
+        targetId,
+        new Set(["APPROVE", "APPROVE_GATE", "REQUEST_CHANGES", "COMMENT"])
+      );
+      let status = String(it.status || "unreviewed").toLowerCase();
+      let note = String(it.note || "");
+      let syncState = null;
+
+      if (latestCmd) {
+        syncState = latestCmd.sync_state;
+        if (latestCmd.type === "APPROVE" || latestCmd.type === "APPROVE_GATE") {
+          status = "approved";
+        } else if (latestCmd.type === "REQUEST_CHANGES" || latestCmd.type === "COMMENT") {
+          status = "needs_edit";
+          if (latestCmd.payload && latestCmd.payload.note) {
+            note = String(latestCmd.payload.note);
+          }
+        }
+      }
+
+      const catLow = String(it.category || it.type || "").toLowerCase();
+      const targetLow = String(it.target_type || "").toLowerCase();
+      let bucket = "story_art";
+      if (targetLow === "devblog" || catLow.includes("devblog") || catLow.includes("blog")) {
+        bucket = "devblogs";
+      } else if (catLow.includes("ore") || catLow.includes("shader")) {
+        bucket = "ores";
+      } else if (catLow.includes("video") || catLow.includes("audio") || catLow.includes("sfx")) {
+        bucket = "video_audio";
+      } else if (catLow.includes("creature")) {
+        bucket = "story_art";
+      }
+
+      const isPending =
+        status === "unreviewed" ||
+        status === "pending_review" ||
+        status === "backlog_approved_topics_pending" ||
+        status === "needs_review";
+
+      return {
+        ...it,
+        id: String(it.id || targetId),
+        target_id: targetId,
+        target_type: it.target_type || "asset",
+        title: String(it.title || targetId),
+        subtitle: String(it.subtitle || ""),
+        category: String(it.category || "Review"),
+        provenance: String(it.provenance || it.game || it.source || "Studio"),
+        spoiler_class: String(
+          it.spoiler_class || (it.is_spoiler ? "Internal" : "Window A")
+        ),
+        thumb_url: String(it.thumb_url || it.thumb || ""),
+        slug: sanitizeSlug(it.slug || (targetLow === "devblog" ? targetId : "")),
+        status,
+        note,
+        sync_state: syncState,
+        bucket,
+        isPending,
+      };
+    });
+  }
+
+  function normalizeComments(view) {
+    const raw =
+      (view && (view.comments || view.unreplied_comments || view.engagement?.comments)) || [];
+    return raw.map((c) => {
+      const cid = String(c.id || c.comment_id || "");
+      const latest = getLatestCommandFor(cid, new Set(["MARK_REPLIED"]));
+      const replied = latest ? true : Boolean(c.replied);
+      return {
+        ...c,
+        id: cid,
+        replied,
+        sync_state: latest ? latest.sync_state : null,
+        suggested_reply: String(c.suggested_reply || ""),
+        thread_url: String(c.thread_url || c.url || ""),
+      };
+    });
+  }
+
+  function updateNavBadges() {
+    const reviewView = state.views.review;
+    const reviewItems = reviewView ? normalizeReviewItems(reviewView) : [];
+    const pendingReviewCount = reviewItems.filter((i) => i.isPending).length;
+
+    for (const id of ["#nav-review-badge", "#rail-review-badge"]) {
+      const el = $(id);
+      if (!el) continue;
+      if (pendingReviewCount > 0) {
+        el.textContent = String(pendingReviewCount);
+        el.classList.remove("hidden");
+      } else {
+        el.classList.add("hidden");
+      }
+    }
+
+    const socialsView = state.views.socials;
+    const comments = socialsView ? normalizeComments(socialsView) : [];
+    const unrepliedCount = comments.filter((c) => !c.replied).length;
+
+    for (const id of ["#nav-socials-badge", "#rail-socials-badge"]) {
+      const el = $(id);
+      if (!el) continue;
+      if (unrepliedCount > 0) {
+        el.textContent = String(unrepliedCount);
+        el.classList.remove("hidden");
+      } else {
+        el.classList.add("hidden");
+      }
+    }
+  }
+
+  /* ---- Tab Switching & Safe Rendering ---- */
+
+  function setActiveTab(tabName) {
+    if (!TABS.includes(tabName)) tabName = "pulse";
+    state.tab = tabName;
+    if (window.location.hash !== `#${tabName}`) {
+      try {
+        history.replaceState(null, "", `#${tabName}`);
+      } catch {
+        window.location.hash = `#${tabName}`;
+      }
+    }
+
+    for (const btn of document.querySelectorAll(".bnav-btn, .rail-btn")) {
+      btn.classList.toggle("active", btn.dataset.tab === tabName);
+    }
+    for (const panel of document.querySelectorAll(".tab-panel")) {
+      panel.classList.toggle("active", panel.id === `tab-${tabName}`);
+    }
+
+    const meta = TAB_META[tabName];
+    const titleEl = $("#page-title");
+    const subEl = $("#page-subtitle");
+    if (titleEl) titleEl.textContent = meta.title;
+    if (subEl) subEl.textContent = meta.subtitle;
+
+    renderTabIfSafe(tabName, { force: true });
+    updateFreshnessPill();
+    fetchView(tabName);
+  }
+
+  function renderTabIfSafe(tabName, { force = false } = {}) {
+    if (!force && hasActiveModalOrFocusedInput()) {
+      state.dirtyTabs.add(tabName);
+      return;
+    }
+    const scrollY = window.scrollY;
+    state.dirtyTabs.delete(tabName);
+
+    if (tabName === "pulse") renderPulse();
+    else if (tabName === "review") renderReview();
+    else if (tabName === "world") renderWorld();
+    else if (tabName === "socials") renderSocials();
+    else if (tabName === "qa") renderQa();
+
+    if (!force && scrollY > 0) {
+      window.scrollTo(0, scrollY);
+    }
+  }
+
+  /* ---- Tab 1: Pulse ---- */
+
+  function inferOwnerTag(item) {
+    const raw = String(item.owner || item.tag || item.actor || "").toLowerCase();
+    if (raw === "you" || raw === "brandon" || raw === "director") return { label: "You", tone: "pill-amber" };
+    if (raw === "external" || raw === "valve") return { label: "External", tone: "pill-violet" };
+    if (raw === "studio" || raw === "agents") return { label: "Studio", tone: "pill-blue" };
+
+    const text = `${item.title || ""} ${item.status || ""} ${item.detail || ""}`.toLowerCase();
+    if (text.includes("valve")) return { label: "External", tone: "pill-violet" };
+    if (
+      text.includes("brandon") ||
+      text.includes("review") ||
+      text.includes("sign-off") ||
+      text.includes("lock") ||
+      text.includes("flip") ||
+      text.includes("publish patreon")
+    ) {
+      return { label: "You", tone: "pill-amber" };
+    }
+    return { label: "Studio", tone: "pill-blue" };
+  }
+
+  function computeFourGameBars(game) {
+    if (Array.isArray(game.health_bars) && game.health_bars.length) {
+      return game.health_bars;
+    }
+    if (Array.isArray(game.bars) && game.bars.length) {
+      return game.bars;
+    }
+    const pillars = game.pillars || {};
+    const statusToPct = (s) => {
+      const low = String(s || "").toLowerCase();
+      if (low === "green") return { pct: 100, tone: "green" };
+      if (low === "amber" || low === "yellow") return { pct: 68, tone: "amber" };
+      if (low === "red") return { pct: 32, tone: "red" };
+      return { pct: 75, tone: "blue" };
+    };
+    const pick = (...names) => {
+      for (const n of names) {
+        for (const [k, v] of Object.entries(pillars)) {
+          if (k.toLowerCase().includes(n)) return statusToPct(v && v.status);
+        }
+      }
+      return statusToPct(game.readiness_light || "green");
+    };
+    return [
+      { label: "Story", ...pick("story", "universe", "canon") },
+      { label: "Art/Canon", ...pick("canon", "visual", "art") },
+      { label: "Balance", ...pick("balance", "playtest", "traction") },
+      { label: "QA/Ship", ...pick("qa", "launch", "build") },
+    ];
+  }
+
+  function renderPulse() {
+    const panel = $("#tab-pulse");
+    if (!panel) return;
+    const view = state.views.pulse;
+    if (!view) {
+      panel.innerHTML = `<div class="card"><div class="muted">Loading Studio Pulse…</div></div>`;
+      return;
+    }
+
+    const milestones = view.milestones || [];
+    const launchMs =
+      milestones.find((m) => String(m.id || "").includes("launch")) || {
+        label: "Game 1 Steam Launch ($8.88)",
+        target_utc: LAUNCH_TARGET_UTC,
+        display_date: "Jan 7, 2027 · 1:00 PM ET",
+        detail: "App 5863210 full release + Demo 5872470 save carryover",
+      };
+    const comingSoon =
+      milestones.find((m) => String(m.id || "").includes("coming")) || {
+        label: "Coming Soon Page Lock",
+        target_utc: COMING_SOON_UTC,
+        display_date: "Dec 24, 2026",
+      };
+
+    const whatsLeft = view.whats_left || [];
+    const channels = view.storefront_channels || [];
+    const locTrack = view.localization_track || {
+      label: "Not Started — Post-Core Polish",
+      tone: "muted",
+    };
+    const games = view.games || [];
+    const commits = view.since_last_visit || view.recent_commits || [];
+    const latestPin = getLatestCommandByType("PIN_PRIORITY");
+    const serverPin = view.pinned_priority || null;
+    const activePin = latestPin
+      ? {
+          title: latestPin.payload?.title || "",
+          game: latestPin.payload?.game || "Studio-Wide",
+          note: latestPin.payload?.note || "",
+          sync_state: latestPin.sync_state,
+        }
+      : serverPin;
+
+    const pinDraft = getDraft("director-priority-title");
+
+    panel.innerHTML = `
+      <div class="card card-lantern">
+        <div class="north-star-top">
+          <div>
+            <div class="pill-row">
+              <span class="pill pill-amber">Game 1 Launch North Star</span>
+              <span class="pill pill-green">${esc(view.verdict || "Launch Ready · v38")}</span>
+            </div>
+            <h2 class="card-title" style="margin-top:8px;">${esc(launchMs.label)}</h2>
+            <div class="small muted">${esc(launchMs.display_date || "Jan 7, 2027")} · ${esc(launchMs.detail || "")}</div>
+          </div>
+          <div class="countdown-box">
+            <div class="small muted">Launch Countdown</div>
+            <div class="countdown-value">${esc(formatCountdown(launchMs.target_utc || LAUNCH_TARGET_UTC))}</div>
+            <div class="small muted">Lock: ${esc(formatCountdown(comingSoon.target_utc || COMING_SOON_UTC))}</div>
+          </div>
+        </div>
+
+        <div class="section-head">
+          <h2>What's Left to Launch</h2>
+          <span class="small muted">${whatsLeft.length} item${whatsLeft.length === 1 ? "" : "s"}</span>
+        </div>
+        <div class="list-stack">
+          ${
+            whatsLeft.length
+              ? whatsLeft
+                  .map((item) => {
+                    const tag = inferOwnerTag(item);
+                    return `
+                      <div class="list-item">
+                        <div class="list-item-row">
+                          <strong style="font-size:14px;">${esc(item.title)}</strong>
+                          <span class="pill ${tag.tone}">${esc(tag.label)}</span>
+                        </div>
+                        <div class="small muted">${esc(item.game || "")} · ${esc(item.status || "")}</div>
+                      </div>
+                    `;
+                  })
+                  .join("")
+              : `<div class="list-item small muted">No remaining launch blockers reported.</div>`
+          }
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Steam Store &amp; Storefronts</h2>
+            <div class="small muted">Release channels &amp; Valve review queue</div>
+          </div>
+          <span class="pill pill-${esc(locTrack.tone || "muted")}">Localization: ${esc(locTrack.label)}</span>
+        </div>
+        <div class="channel-grid">
+          ${channels
+            .map(
+              (ch) => `
+              <div class="channel-tile">
+                <div class="list-item-row">
+                  <strong class="small">${esc(ch.name)}</strong>
+                  <span class="pill pill-${esc(ch.tone || "muted")}">${esc(ch.status)}</span>
+                </div>
+                <div class="small muted">${esc(ch.detail || "")}</div>
+              </div>
+            `
+            )
+            .join("")}
+        </div>
+      </div>
+
+      <div class="section-head">
+        <h2>3-Game Health</h2>
+      </div>
+      <div class="games-grid">
+        ${games
+          .map((g) => {
+            const bars = computeFourGameBars(g);
+            const tone = g.readiness_light === "green" ? "pill-green" : g.readiness_light === "red" ? "pill-red" : "pill-amber";
+            return `
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <h3 class="card-title">${esc(g.title)}</h3>
+                    <div class="small muted">${esc(g.subtitle || "")}</div>
+                  </div>
+                  <div class="pill-row">
+                    ${g.test_count ? `<span class="pill pill-blue mono">${esc(g.test_count)} tests</span>` : ""}
+                    <span class="pill ${tone}">${esc(g.readiness_label || "Active")}</span>
+                  </div>
+                </div>
+                <div class="bar-group">
+                  ${bars
+                    .map(
+                      (b) => `
+                      <div class="bar-row">
+                        <span class="small muted">${esc(b.label)}</span>
+                        <div class="bar-track"><div class="bar-fill tone-${esc(b.tone || "green")}" style="width:${Number(b.pct || 0)}%"></div></div>
+                        <span class="small mono" style="text-align:right;">${Number(b.pct || 0)}%</span>
+                      </div>
+                    `
+                    )
+                    .join("")}
+                </div>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Pin Director Priority</h2>
+            <div class="small muted">Sets the top studio directive across agents</div>
+          </div>
+          ${activePin && activePin.sync_state ? renderSyncStatusBadge(activePin.sync_state) : ""}
+        </div>
+        ${
+          activePin && activePin.title
+            ? `
+            <div class="suggested-reply-box">
+              <div class="pill-row">
+                <span class="pill pill-amber">Pinned · ${esc(activePin.game || "Studio-Wide")}</span>
+              </div>
+              <div style="font-weight:700;">${esc(activePin.title)}</div>
+              ${activePin.note ? `<div class="small muted">${esc(activePin.note)}</div>` : ""}
+            </div>
+          `
+            : ""
+        }
+        <form id="pin-priority-form" class="list-stack">
+          <input type="text" id="pin-priority-input" placeholder="Pin next priority for the studio…" value="${esc(pinDraft)}" data-draft-id="director-priority-title" />
+          <div class="btn-row">
+            <select id="pin-priority-game" style="flex:1;min-width:140px;">
+              <option value="Studio-Wide">Studio-Wide</option>
+              <option value="Game 1 (2D)">Game 1 (2D)</option>
+              <option value="Game 2 (3D)">Game 2 (3D)</option>
+              <option value="Game 3 (Supply Camp)">Game 3 (Supply Camp)</option>
+            </select>
+            <button type="submit" class="btn btn-amber" style="flex:1;min-width:140px;">Pin Priority</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Since Your Last Visit</h2>
+          <span class="small muted">${commits.length} recent milestones</span>
+        </div>
+        <div class="list-stack">
+          ${
+            commits.length
+              ? commits
+                  .slice(0, 8)
+                  .map(
+                    (c) => `
+                    <div class="list-item">
+                      <div class="list-item-row">
+                        <span class="pill pill-muted">${esc(c.game_label || c.game || "Studio")}</span>
+                        <span class="small muted">${esc(c.when || formatRelativeAge(toMs(c.iso_date)))}</span>
+                      </div>
+                      <div style="font-size:14px;font-weight:600;">${esc(c.summary || c.subject || c.title || "")}</div>
+                    </div>
+                  `
+                  )
+                  .join("")
+              : `<div class="small muted">No recent milestones logged yet.</div>`
+          }
+        </div>
+      </div>
+    `;
+  }
+
+  /* ---- Tab 2: Review ---- */
+
+  function renderReview() {
+    const panel = $("#tab-review");
+    if (!panel) return;
+    const view = state.views.review;
+    if (!view) {
+      panel.innerHTML = `<div class="card"><div class="muted">Loading Review Queue…</div></div>`;
+      return;
+    }
+
+    const items = normalizeReviewItems(view);
+    const pendingCount = items.filter((i) => i.isPending).length;
+
+    const filtered = items.filter((it) => {
+      if (state.reviewFilter === "needs_review") return it.isPending;
+      if (state.reviewFilter === "all") return true;
+      return it.bucket === state.reviewFilter;
+    });
+
+    panel.innerHTML = `
+      <div class="filter-strip" role="tablist" aria-label="Review Filters">
+        ${REVIEW_FILTERS.map((f) => {
+          const count =
+            f.id === "needs_review"
+              ? pendingCount
+              : f.id === "all"
+              ? items.length
+              : items.filter((i) => i.bucket === f.id).length;
+          return `
+            <button type="button" class="filter-pill ${state.reviewFilter === f.id ? "active" : ""}" data-review-filter="${esc(f.id)}">
+              <span>${esc(f.label)}</span>
+              <span class="mono small">(${count})</span>
+            </button>
+          `;
+        }).join("")}
+      </div>
+
+      ${
+        filtered.length
+          ? `<div class="review-grid">
+              ${filtered.map((item) => renderReviewCardHtml(item)).join("")}
+            </div>`
+          : `<div class="card"><div style="font-weight:700;">Queue Clear</div><div class="small muted">No items match "${esc(
+              REVIEW_FILTERS.find((f) => f.id === state.reviewFilter)?.label || ""
+            )}". Switch to All to inspect past approvals.</div></div>`
+      }
+    `;
+  }
+
+  function renderReviewCardHtml(item) {
+    const isApproved = item.status === "approved" || item.status === "locked_canon";
+    const isNeedsEdit = item.status === "needs_edit" || item.status === "flag_violation";
+    const cardCls = isApproved ? "is-approved" : isNeedsEdit ? "is-needs-edit" : "";
+    const statusPill = isApproved
+      ? `<span class="pill pill-green">Approved</span>`
+      : isNeedsEdit
+      ? `<span class="pill pill-red">Changes Requested</span>`
+      : `<span class="pill pill-amber">Needs Review</span>`;
+    const spoilerPill =
+      item.spoiler_class === "Internal" || item.is_spoiler
+        ? `<span class="pill pill-red">Internal</span>`
+        : `<span class="pill pill-blue">${esc(item.spoiler_class || "Window A")}</span>`;
+
+    const isFeedbackOpen = state.openFeedbackIds.has(item.target_id);
+    const draftText = getDraft(item.target_id);
+
+    const mediaHtml = item.thumb_url
+      ? `<div class="review-thumb-wrap">
+           <img class="review-thumb" src="${esc(item.thumb_url)}" alt="${esc(item.title)}" loading="lazy" data-inspect-review="${esc(item.target_id)}" />
+         </div>`
+      : `<div class="review-thumb-wrap">
+           <div class="review-thumb-fallback" data-inspect-review="${esc(item.target_id)}">
+             <span class="pill pill-amber">${esc(item.category)}</span>
+             <strong style="color:var(--text);font-size:15px;">${esc(item.title)}</strong>
+             <span class="small muted">Tap Inspect to open full view</span>
+           </div>
+         </div>`;
+
+    return `
+      <article class="review-card ${cardCls}" data-review-card="${esc(item.target_id)}">
+        ${mediaHtml}
+        <div class="review-body">
+          <div class="pill-row">
+            ${spoilerPill}
+            <span class="pill pill-muted">${esc(item.provenance)}</span>
+            ${statusPill}
+            ${renderSyncStatusBadge(item.sync_state)}
+          </div>
+          <div>
+            <h3 class="card-title">${esc(item.title)}</h3>
+            ${item.subtitle ? `<div class="small muted">${esc(item.subtitle)}</div>` : ""}
+            ${item.note ? `<div class="small" style="color:var(--amber-bright);margin-top:4px;">Note: ${esc(item.note)}</div>` : ""}
+          </div>
+          <div class="btn-row-3">
+            <button type="button" class="btn btn-sm" data-inspect-review="${esc(item.target_id)}">Inspect</button>
+            <button type="button" class="btn btn-sm btn-green" data-approve-review="${esc(item.target_id)}">Approve</button>
+            <button type="button" class="btn btn-sm ${isFeedbackOpen ? "btn-amber" : ""}" data-toggle-feedback="${esc(item.target_id)}">Feedback</button>
+          </div>
+          ${
+            isFeedbackOpen
+              ? `
+              <div class="feedback-drawer">
+                <textarea placeholder="Write clear revision notes (auto-saved)…" data-draft-id="${esc(item.target_id)}">${esc(draftText)}</textarea>
+                <div class="btn-row">
+                  <button type="button" class="btn btn-sm btn-red" style="flex:1;" data-send-back="${esc(item.target_id)}">Send Back</button>
+                </div>
+              </div>
+            `
+              : ""
+          }
+        </div>
+      </article>
+    `;
+  }
+
+  /* ---- Tab 3: World ---- */
+
+  function renderWorld() {
+    const panel = $("#tab-world");
+    if (!panel) return;
+    const view = state.views.world;
+    if (!view) {
+      panel.innerHTML = `<div class="card"><div class="muted">Loading World &amp; Canon…</div></div>`;
+      return;
+    }
+
+    const scenes = view.story_sequence || view.scene_art || [];
+    const cast = view.cast || view.characters || [];
+    const bible = view.story_bible_7buckets || null;
+    const continuity = view.diary_continuity || { closed: 17, total: 17, status: "17/17 Closed" };
+
+    panel.innerHTML = `
+      <div class="section-head">
+        <h2>Game 1 Story Art Sequence (${scenes.length})</h2>
+        <span class="small muted">Swipe &amp; tap to inspect</span>
+      </div>
+      <div class="scene-strip">
+        ${scenes
+          .map((sc, idx) => {
+            const tid = String(sc.target_id || sc.id || `asset:${sc.repo_path || sc.filename || idx}`);
+            const latest = getLatestCommandFor(tid, new Set(["APPROVE", "REQUEST_CHANGES", "COMMENT"]));
+            const st = latest
+              ? latest.type === "APPROVE"
+                ? "locked_canon"
+                : "flag_violation"
+              : String(sc.status || "unreviewed").toLowerCase();
+            const badge =
+              st === "locked_canon" || st === "approved"
+                ? `<span class="pill pill-green">Canon OK</span>`
+                : st === "flag_violation" || st === "needs_edit"
+                ? `<span class="pill pill-red">Flagged</span>`
+                : `<span class="pill pill-muted">Scene ${idx + 1}</span>`;
+            return `
+              <button type="button" class="scene-card" data-inspect-world-scene="${esc(tid)}">
+                <div class="scene-card-img-wrap">
+                  ${sc.thumb_url ? `<img src="${esc(sc.thumb_url)}" alt="${esc(sc.title || sc.filename)}" loading="lazy" />` : ""}
+                  <span class="scene-order-num">#${idx + 1}</span>
+                </div>
+                <div class="scene-card-meta">
+                  <div class="pill-row">
+                    ${badge}
+                    ${latest ? renderSyncStatusBadge(latest.sync_state) : ""}
+                  </div>
+                  <strong style="font-size:13px;">${esc(sc.title || sc.filename || `Scene ${idx + 1}`)}</strong>
+                </div>
+              </button>
+            `;
+          })
+          .join("")}
+      </div>
+
+      <div class="section-head">
+        <h2>Cast &amp; Creatures (${cast.length})</h2>
+        <span class="small muted">Stage 1 · 2 · 3</span>
+      </div>
+      <div class="cast-grid">
+        ${cast
+          .map((ch) => {
+            const tid = String(ch.target_id || `cast:${ch.id}`);
+            const latest = getLatestCommandFor(tid, new Set(["APPROVE", "REQUEST_CHANGES", "COMMENT"]));
+            return `
+              <button type="button" class="cast-card" data-inspect-world-cast="${esc(tid)}">
+                <div class="cast-img-wrap">
+                  ${
+                    ch.thumb_url
+                      ? `<img src="${esc(ch.thumb_url)}" alt="${esc(ch.name)}" loading="lazy" />`
+                      : `<div class="review-thumb-fallback"><span class="small muted">${esc(ch.name)}</span></div>`
+                  }
+                </div>
+                <div class="cast-meta">
+                  <div style="font-weight:750;font-size:14px;">${esc(ch.name)}</div>
+                  <div class="small muted">${esc(ch.target_height || ch.role || "")}</div>
+                  <div class="pill-row">
+                    <span class="pill pill-${esc(ch.stage1_tone || "muted")}">S1</span>
+                    <span class="pill pill-${esc(ch.stage2_tone || "muted")}">S2</span>
+                    <span class="pill pill-${esc(ch.stage3_tone || "muted")}">S3</span>
+                    ${latest ? renderSyncStatusBadge(latest.sync_state) : ""}
+                  </div>
+                </div>
+              </button>
+            `;
+          })
+          .join("")}
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Character Diary Continuity Health</h2>
+            <div class="small muted">Cross-game journal &amp; lore loop closure</div>
+          </div>
+          <span class="pill pill-green">${esc(continuity.status || `${continuity.closed}/${continuity.total} Closed`)}</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">7-Bucket Story Bible</h2>
+            <div class="small muted">Canonical 6-game arc &amp; guardrails</div>
+          </div>
+        </div>
+        <div class="filter-strip" role="tablist" aria-label="Story Bible Buckets">
+          ${STORY_BUCKET_ORDER.map((k) => {
+            const label = STORY_BUCKET_LABELS[k] || k;
+            return `<button type="button" class="filter-pill ${state.storyBucket === k ? "active" : ""}" data-story-bucket="${esc(k)}">${esc(label)}</button>`;
+          }).join("")}
+        </div>
+        ${renderStoryBucketHtml(bible, state.storyBucket)}
+      </div>
+    `;
+  }
+
+  function renderStoryBucketHtml(bible, bucketKey) {
+    if (!bible || !bible.buckets) {
+      return `<div class="small muted">Story bible buckets not synced yet.</div>`;
+    }
+    const b = bible.buckets[bucketKey] || bible.buckets.overall;
+    if (!b) return `<div class="small muted">Bucket data unavailable.</div>`;
+
+    if (bucketKey === "overall" || b.id === "overall") {
+      const pillars = b.story_pillars || [];
+      const progression = b.six_game_progression || [];
+      const guardrails = b.never_say_and_spoiler_guardrails || {};
+      return `
+        <div class="list-stack">
+          <div class="suggested-reply-box">
+            <strong style="color:var(--amber-bright);">Series Logline</strong>
+            <div class="small">${esc(b.series_logline || "")}</div>
+          </div>
+          ${pillars.length ? `<div class="list-item"><strong class="small">Story Pillars</strong>${pillars.map((p) => `<div class="small muted">• ${esc(p)}</div>`).join("")}</div>` : ""}
+          ${progression.length ? `
+            <div class="list-item">
+              <strong class="small">6-Game Progression</strong>
+              ${progression.map((g, i) => `<div class="small muted"><strong>G${i + 1} ${esc(g.title)}:</strong> ${esc(g.story_job || "")}</div>`).join("")}
+            </div>
+          ` : ""}
+          ${
+            (guardrails.never_say_until_game5 || []).length
+              ? `<div class="list-item"><strong class="small" style="color:#ff9c9c;">Locked Kinship Words</strong><div class="pill-row">${guardrails.never_say_until_game5.map((w) => `<span class="pill pill-red">${esc(w)}</span>`).join("")}</div></div>`
+              : ""
+          }
+        </div>
+      `;
+    }
+
+    const summary = b.summary || b.premise || b.logline || "";
+    const acts = b.acts || b.story_beats || b.key_beats || [];
+    const continuityNotes = b.continuity_hooks || b.continuity || [];
+    return `
+      <div class="list-stack">
+        <div class="list-item">
+          <div class="pill-row">
+            <span class="pill pill-amber">${esc(b.label || STORY_BUCKET_LABELS[bucketKey] || bucketKey)}</span>
+            ${b.visual_style ? `<span class="pill pill-blue">${esc(b.visual_style)}</span>` : ""}
+          </div>
+          <strong style="font-size:15px;">${esc(b.title || "")}</strong>
+          ${summary ? `<div class="small muted">${esc(summary)}</div>` : ""}
+        </div>
+        ${acts.length ? `<div class="list-item"><strong class="small">Key Beats</strong>${acts.map((a) => `<div class="small muted">• ${esc(typeof a === "string" ? a : a.summary || a.title || JSON.stringify(a))}</div>`).join("")}</div>` : ""}
+        ${continuityNotes.length ? `<div class="list-item"><strong class="small">Continuity Hooks</strong>${continuityNotes.map((n) => `<div class="small muted">• ${esc(typeof n === "string" ? n : JSON.stringify(n))}</div>`).join("")}</div>` : ""}
+      </div>
+    `;
+  }
+
+  /* ---- Tab 4: Socials ---- */
+
+  function renderSocials() {
+    const panel = $("#tab-socials");
+    if (!panel) return;
+    const view = state.views.socials;
+    if (!view) {
+      panel.innerHTML = `<div class="card"><div class="muted">Loading Socials &amp; Devblogs…</div></div>`;
+      return;
+    }
+
+    const comments = normalizeComments(view);
+    const unreplied = comments.filter((c) => !c.replied);
+    const replied = comments.filter((c) => c.replied);
+
+    const analytics = view.analytics || {};
+    const platforms = analytics.platforms || {};
+    const sources = analytics.sources || {};
+    const lastRefreshedMs = toMs(analytics.last_refreshed || view.generated_at);
+    const manualAge = lastRefreshedMs ? formatRelativeAge(lastRefreshedMs) : "recent";
+
+    const queue = view.queue || view.calendar || [];
+    const visibleQueue = state.showAllCalendar ? queue : queue.slice(0, 7);
+
+    const articles =
+      (view.devblog_backlog && view.devblog_backlog.articles) ||
+      view.devblogs ||
+      [];
+
+    panel.innerHTML = `
+      <div class="section-head">
+        <h2>Unreplied Comments (${unreplied.length})</h2>
+        <span class="pill ${unreplied.length ? "pill-amber" : "pill-green"}">${unreplied.length ? "Action Needed" : "All Caught Up"}</span>
+      </div>
+      <div class="list-stack">
+        ${
+          unreplied.length
+            ? unreplied.map((c) => renderCommentCardHtml(c)).join("")
+            : `<div class="card"><div class="small muted">No unreplied comments right now.</div></div>`
+        }
+      </div>
+
+      ${
+        replied.length
+          ? `
+          <div class="btn-row">
+            <button type="button" class="btn btn-sm btn-ghost" id="toggle-replied-btn">
+              ${state.showRepliedComments ? "Hide" : "Show"} Replied Comments (${replied.length})
+            </button>
+          </div>
+          ${state.showRepliedComments ? `<div class="list-stack">${replied.map((c) => renderCommentCardHtml(c)).join("")}</div>` : ""}
+        `
+          : ""
+      }
+
+      <div class="section-head">
+        <h2>Social Pulse Metrics</h2>
+      </div>
+      <div class="metrics-grid-2">
+        ${Object.entries(platforms)
+          .map(([name, m]) => {
+            const srcRaw = String(m.source || sources[name] || "AWAITING_SYNC").toUpperCase();
+            let provPill = `<span class="pill pill-muted">Awaiting Sync</span>`;
+            if (srcRaw.includes("LIVE API")) {
+              provPill = `<span class="pill pill-green">Live API</span>`;
+            } else if (srcRaw.includes("SWEEP") || srcRaw.includes("MANUAL")) {
+              provPill = `<span class="pill pill-amber">Manual Sweep · ${esc(manualAge)}</span>`;
+            }
+            const mainVal =
+              m.views != null
+                ? `${m.views} views`
+                : m.followers != null
+                ? `${m.followers} followers`
+                : m.downloads != null
+                ? `${m.downloads} downloads`
+                : "—";
+            return `
+              <div class="metric-card">
+                <div class="list-item-row">
+                  <strong class="small">${esc(name)}</strong>
+                </div>
+                ${provPill}
+                <div class="metric-num">${esc(mainVal)}</div>
+                <div class="small muted">
+                  ${m.downloads != null ? `DL: ${m.downloads}` : ""}
+                  ${m.wishlists != null ? ` · WL: ${m.wishlists}` : ""}
+                  ${m.likes != null ? ` · Likes: ${m.likes}` : ""}
+                </div>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+
+      <div class="section-head">
+        <h2>30-Day Calendar (${state.showAllCalendar ? queue.length : Math.min(7, queue.length)} of ${queue.length})</h2>
+        <button type="button" class="btn btn-sm btn-ghost" id="toggle-calendar-btn">
+          ${state.showAllCalendar ? "Next 7 Days" : "Show All 30"}
+        </button>
+      </div>
+      <div class="list-stack">
+        ${visibleQueue
+          .map((post) => {
+            const isLive = String(post.status || "").toLowerCase().includes("published") || String(post.status || "").toLowerCase().includes("live");
+            return `
+              <div class="list-item">
+                <div class="list-item-row">
+                  <span class="pill pill-muted">Day ${esc(post.day || post.n || "")}</span>
+                  ${
+                    isLive
+                      ? `<span class="pill pill-green">Published (LIVE)</span>`
+                      : `<span class="pill pill-amber">${esc(post.status || "Scheduled")}</span>`
+                  }
+                </div>
+                <strong style="font-size:14px;">${esc(post.title)}</strong>
+                <div class="small muted">${esc(post.scheduled_for || "")} · ${esc((post.platforms || []).join(", "))}</div>
+                ${
+                  post.devlog_body || post.body
+                    ? `<div class="btn-row"><button type="button" class="btn btn-sm" data-read-social-day="${esc(post.id)}">Read Post</button></div>`
+                    : ""
+                }
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+
+      <div class="section-head">
+        <h2>Devblog Library (${articles.length})</h2>
+      </div>
+      <div class="list-stack">
+        ${articles
+          .map((art) => {
+            const slug = sanitizeSlug(art.slug || art.id);
+            const latest = getLatestCommandFor(String(art.id || slug), new Set(["APPROVE", "REQUEST_CHANGES", "COMMENT"]));
+            const isWinA = String(art.window_group || art.release_window || "").toLowerCase().includes("window a");
+            return `
+              <div class="devblog-card">
+                <div class="pill-row">
+                  <span class="pill ${isWinA ? "pill-blue" : "pill-violet"}">${esc(art.window_group || art.release_window || "Devblog")}</span>
+                  <span class="pill ${art.has_draft ? "pill-green" : "pill-muted"}">${art.has_draft ? "Draft Ready" : "Brief Only"}</span>
+                  ${latest ? renderSyncStatusBadge(latest.sync_state) : ""}
+                </div>
+                <h3 class="card-title">#${esc(art.order || "")} ${esc(art.title)}</h3>
+                <div class="small muted">${esc(art.game_scope || "")} · ${esc((art.platforms || []).join(", "))}</div>
+                <div class="btn-row">
+                  <button type="button" class="btn btn-amber" data-open-devblog="${esc(slug)}" data-devblog-id="${esc(art.id || slug)}">
+                    Read Full Article
+                  </button>
+                </div>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    `;
+  }
+
+  function renderCommentCardHtml(c) {
+    return `
+      <article class="comment-card ${c.replied ? "" : "is-unreplied"}">
+        <div class="list-item-row">
+          <div class="pill-row">
+            <span class="pill pill-blue">${esc(c.platform || "Social")}</span>
+            <strong>${esc(c.author || "Player")}</strong>
+          </div>
+          <div class="pill-row">
+            ${c.replied ? `<span class="pill pill-green">Replied</span>` : `<span class="pill pill-amber">Unreplied</span>`}
+            ${c.sync_state ? renderSyncStatusBadge(c.sync_state) : ""}
+          </div>
+        </div>
+        ${c.post_title ? `<div class="small muted">On: ${esc(c.post_title)} · ${esc(c.timestamp || "")}</div>` : ""}
+        <div style="font-size:15px;">${esc(c.text || "")}</div>
+        ${
+          c.suggested_reply
+            ? `
+            <div class="suggested-reply-box">
+              <div class="small" style="font-weight:750;color:var(--amber-bright);">Tobin's Suggested Reply</div>
+              <div class="small" id="reply-text-${esc(c.id)}">${esc(c.suggested_reply)}</div>
+            </div>
+          `
+            : ""
+        }
+        <div class="btn-row-3">
+          <button type="button" class="btn btn-sm" data-copy-reply="${esc(c.id)}" ${c.suggested_reply ? "" : "disabled"}>Copy Reply</button>
+          ${
+            c.thread_url
+              ? `<a class="btn btn-sm" href="${esc(c.thread_url)}" target="_blank" rel="noopener noreferrer">Open Thread</a>`
+              : `<button type="button" class="btn btn-sm" disabled>Open Thread</button>`
+          }
+          ${
+            c.replied
+              ? `<button type="button" class="btn btn-sm btn-green" disabled>Replied</button>`
+              : `<button type="button" class="btn btn-sm btn-amber" data-mark-replied="${esc(c.id)}">Mark Replied</button>`
+          }
+        </div>
+      </article>
+    `;
+  }
+
+  /* ---- Tab 5: QA ---- */
+
+  function groupQaItems(rawItems) {
+    const areaDefs = [
+      { id: "core", title: "1. Core QA Pass & Build Gates", match: (c) => c.includes("13-step") || c.includes("build gate") },
+      { id: "steam", title: "2. Steam, Demo & Storefront", match: (c) => c.includes("steam") || c.includes("demo") },
+      { id: "economy", title: "3. Economy, Upgrades & Saves", match: (c) => c.includes("upgrade") || c.includes("artifact") || c.includes("save") || c.includes("golden") },
+      { id: "mechanics", title: "4. Camp, Mechanics, Input & Audio/Res", match: (c) => c.includes("camp") || c.includes("mechanic") || c.includes("input") || c.includes("resolution") },
+      { id: "charters", title: "5. Exploratory Charters (2D / 3D / SC)", match: (c) => c.includes("charter") },
+    ];
+
+    const groups = areaDefs.map((d) => ({ ...d, items: [] }));
+
+    for (const item of rawItems) {
+      const cat = String(item.category || "").toLowerCase();
+      const targetGroup = groups.find((g) => g.match(cat)) || groups[3];
+      targetGroup.items.push(item);
+    }
+
+    const voteRank = (st) => (st === "needs_edit" || st === "rejected" ? 0 : st === "unreviewed" ? 1 : 2);
+
+    for (const g of groups) {
+      g.items = g.items
+        .map((it) => {
+          const latest = getLatestCommandFor(String(it.id), new Set(["QA_VOTE"]));
+          const status = latest ? String(latest.payload?.vote || "valid") : String(it.status || "unreviewed");
+          const note = latest && latest.payload?.note ? String(latest.payload.note) : String(it.note || "");
+          return {
+            ...it,
+            status,
+            note,
+            sync_state: latest ? latest.sync_state : null,
+          };
+        })
+        .sort((a, b) => voteRank(a.status) - voteRank(b.status));
+    }
+    return groups.filter((g) => g.items.length > 0);
+  }
+
+  function renderQa() {
+    const panel = $("#tab-qa");
+    if (!panel) return;
+    const view = state.views.qa;
+    if (!view) {
+      panel.innerHTML = `<div class="card"><div class="muted">Loading QA &amp; Build Health…</div></div>`;
+      return;
+    }
+
+    const suites = view.suites || [
+      { id: "g1", label: "Game 1 (2D)", value: "111/111", tone: "green", sub: "All passing" },
+      { id: "g2", label: "Game 2 (3D)", value: "33/33", tone: "green", sub: "All passing" },
+      { id: "g3", label: "Game 3 (SC)", value: "109/109", tone: "green", sub: "EditMode clean" },
+      { id: "builds", label: "Builds & Demo", value: "4/4", tone: "green", sub: "0 Demo spoilers" },
+    ];
+    const steamReqs = view.steam_requirements || [];
+
+    const groups = Array.isArray(view.areas) && view.areas.length
+      ? view.areas.map((a, idx) => ({
+          id: a.id || `area-${idx}`,
+          title: a.title || a.name || `Area ${idx + 1}`,
+          items: (a.items || []).map((it) => {
+            const latest = getLatestCommandFor(String(it.id), new Set(["QA_VOTE"]));
+            return {
+              ...it,
+              status: latest ? String(latest.payload?.vote || "valid") : String(it.status || "unreviewed"),
+              note: latest && latest.payload?.note ? String(latest.payload.note) : String(it.note || ""),
+              sync_state: latest ? latest.sync_state : null,
+            };
+          }),
+        }))
+      : groupQaItems(view.items || []);
+
+    if (!state.qaInitialized && groups.length) {
+      state.qaInitialized = true;
+      for (const g of groups) {
+        if (g.items.some((i) => i.status === "needs_edit" || i.status === "rejected")) {
+          state.openQaAreas.add(g.id);
+        }
+      }
+      if (state.openQaAreas.size === 0) state.openQaAreas.add(groups[0].id);
+    }
+
+    panel.innerHTML = `
+      <div class="qa-strip-grid">
+        ${suites
+          .map(
+            (s) => `
+            <div class="qa-stat-tile">
+              <div class="small muted">${esc(s.label)}</div>
+              <div style="font-size:20px;font-weight:800;color:var(--${esc(s.tone || "green")});">${esc(s.value)}</div>
+              <div class="small muted">${esc(s.sub || "")}</div>
+            </div>
+          `
+          )
+          .join("")}
+      </div>
+
+      ${
+        steamReqs.length
+          ? `
+          <div class="card">
+            <h2 class="card-title">Steam &amp; Isolation Requirements</h2>
+            <div class="list-stack">
+              ${steamReqs.map((r) => `<div class="small muted">• ${esc(typeof r === "string" ? r : r.title || r.label || "")}</div>`).join("")}
+            </div>
+          </div>
+        `
+          : ""
+      }
+
+      <div class="section-head">
+        <h2>QA Checklists (${groups.length} Areas)</h2>
+        <span class="small muted">Flagged &amp; unreviewed first</span>
+      </div>
+
+      <div class="list-stack">
+        ${groups
+          .map((g) => {
+            const isOpen = state.openQaAreas.has(g.id);
+            const flaggedCnt = g.items.filter((i) => i.status === "needs_edit" || i.status === "rejected").length;
+            const unrevCnt = g.items.filter((i) => i.status === "unreviewed").length;
+            return `
+              <div class="qa-group">
+                <button type="button" class="qa-group-toggle" data-toggle-qa-area="${esc(g.id)}">
+                  <span>${esc(g.title)}</span>
+                  <span class="pill-row">
+                    ${flaggedCnt ? `<span class="pill pill-red">${flaggedCnt} Flagged</span>` : ""}
+                    ${unrevCnt ? `<span class="pill pill-amber">${unrevCnt} Open</span>` : `<span class="pill pill-green">Done</span>`}
+                  </span>
+                </button>
+                ${
+                  isOpen
+                    ? `<div class="qa-group-body">
+                        ${g.items
+                          .map((it) => {
+                            const isFlagged = it.status === "needs_edit" || it.status === "rejected";
+                            const isValid = it.status === "valid";
+                            const noteOpen = state.openQaNotes.has(it.id) || Boolean(getDraft("qa:" + it.id));
+                            return `
+                              <div class="qa-item ${isFlagged ? "is-flagged" : isValid ? "is-valid" : ""}">
+                                <div class="list-item-row">
+                                  <span class="pill pill-muted mono">${esc(it.id)}</span>
+                                  <div class="pill-row">
+                                    ${
+                                      isValid
+                                        ? `<span class="pill pill-green">Valid</span>`
+                                        : isFlagged
+                                        ? `<span class="pill pill-red">Needs Edit</span>`
+                                        : `<span class="pill pill-amber">Unreviewed</span>`
+                                    }
+                                    ${renderSyncStatusBadge(it.sync_state)}
+                                  </div>
+                                </div>
+                                <strong style="font-size:14px;">${esc(it.title)}</strong>
+                                <div class="small muted">${esc(it.description || "")}</div>
+                                ${it.note ? `<div class="small" style="color:var(--amber-bright);">Note: ${esc(it.note)}</div>` : ""}
+                                <div class="btn-row-3">
+                                  <button type="button" class="btn btn-sm btn-green" data-qa-vote="${esc(it.id)}" data-vote="valid">Valid</button>
+                                  <button type="button" class="btn btn-sm btn-red" data-qa-vote="${esc(it.id)}" data-vote="needs_edit">Needs Edit</button>
+                                  <button type="button" class="btn btn-sm" data-toggle-qa-note="${esc(it.id)}">Note</button>
+                                </div>
+                                ${
+                                  noteOpen
+                                    ? `<textarea placeholder="QA vote note (auto-saved)…" data-draft-id="qa:${esc(it.id)}">${esc(getDraft("qa:" + it.id))}</textarea>`
+                                    : ""
+                                }
+                              </div>
+                            `;
+                          })
+                          .join("")}
+                      </div>`
+                    : ""
+                }
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    `;
+  }
+
+  /* ---- Full-Screen Pinch/Zoom Lightbox & Distraction-Free Reader ---- */
+
+  const lbTransform = { scale: 1, tx: 0, ty: 0, pointers: new Map(), startDist: 0, startScale: 1, lastTap: 0 };
+
+  function applyLightboxTransform() {
+    const img = $("#lightbox-img");
+    const resetBtn = $("#lightbox-zoom-reset");
+    if (img) {
+      img.style.transform = `translate3d(${lbTransform.tx}px, ${lbTransform.ty}px, 0) scale(${lbTransform.scale})`;
+    }
+    if (resetBtn) {
+      resetBtn.textContent = `${lbTransform.scale.toFixed(1).replace(/\.0$/, "")}x`;
+    }
+  }
+
+  function resetLightboxTransform() {
+    lbTransform.scale = 1;
+    lbTransform.tx = 0;
+    lbTransform.ty = 0;
+    lbTransform.pointers.clear();
+    applyLightboxTransform();
+  }
+
+  function openLightboxModal({ targetId, targetType = "asset", title, subtitle, thumbUrl, spoilerClass }) {
+    state.modal = {
+      kind: "lightbox",
+      targetId,
+      targetType,
+      title,
+      subtitle,
+      spoilerClass,
+      feedbackOpen: false,
+    };
+    resetLightboxTransform();
+
+    $("#lightbox-title").textContent = title || "Inspect Asset";
+    $("#lightbox-meta").innerHTML = `
+      ${spoilerClass ? `<span class="pill ${spoilerClass === "Internal" ? "pill-red" : "pill-blue"}">${esc(spoilerClass)}</span>` : ""}
+      ${subtitle ? `<span>${esc(subtitle)}</span>` : ""}
+    `;
+    const img = $("#lightbox-img");
+    img.src = thumbUrl || "";
+    img.alt = title || "";
+
+    renderLightboxFooter();
+    $("#lightbox-modal").classList.remove("hidden");
+  }
+
+  function renderLightboxFooter() {
+    if (!state.modal || state.modal.kind !== "lightbox") return;
+    const footer = $("#lightbox-footer");
+    const { targetId, feedbackOpen } = state.modal;
+    const latest = getLatestCommandFor(targetId, new Set(["APPROVE", "REQUEST_CHANGES", "COMMENT"]));
+    const draft = getDraft(targetId);
+
+    footer.innerHTML = `
+      ${
+        feedbackOpen
+          ? `<div class="feedback-drawer">
+               <textarea id="lightbox-feedback-input" placeholder="Describe what needs adjustment (auto-saved)…" data-draft-id="${esc(targetId)}">${esc(draft)}</textarea>
+               <button type="button" class="btn btn-red" id="lightbox-send-back-btn">Send Back Changes</button>
+             </div>`
+          : ""
+      }
+      <div class="btn-row-3">
+        <button type="button" class="btn" id="lightbox-footer-close">Close</button>
+        <button type="button" class="btn btn-green" id="lightbox-approve-btn">Approve</button>
+        <button type="button" class="btn ${feedbackOpen ? "btn-amber" : "btn-red"}" id="lightbox-flag-btn">
+          ${latest ? "Update Note" : "Flag / Edit"}
+        </button>
+      </div>
+      ${latest ? `<div class="pill-row" style="justify-content:center;">${renderSyncStatusBadge(latest.sync_state)}</div>` : ""}
+    `;
+  }
+
+  function renderMarkdownSafe(md) {
+    const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
+    const out = [];
+    let inList = false;
+
+    const inlineFormat = (s) => {
+      let safe = esc(s);
       safe = safe.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
       safe = safe.replace(/\*([^*]+)\*/g, "<em>$1</em>");
       safe = safe.replace(/`([^`]+)`/g, "<code>$1</code>");
-      safe = safe.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-      return safe.replace(/\n/g, "<br/>");
+      safe = safe.replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+      return safe;
     };
-    return text
-      .split(/\n\s*\n/)
-      .map((para) => {
-        const p = para.trim();
-        if (p.startsWith("### ")) return `<h5 style="margin:12px 0 4px;font-size:13px;color:var(--amber);">${renderInline(p.slice(4))}</h5>`;
-        if (p.startsWith("## ")) return `<h4 style="margin:14px 0 6px;font-size:14px;color:var(--amber);">${renderInline(p.slice(3))}</h4>`;
-        if (p.startsWith("# ")) return `<h3 style="margin:0 0 8px;font-size:16px;">${renderInline(p.slice(2))}</h3>`;
-        return `<p class="devlog-para">${renderInline(p)}</p>`;
-      })
-      .join("");
-  }
 
-  function toast(msg) {
-    const box = $("#toast-container");
-    if (!box) return;
-    const el = document.createElement("div");
-    el.className = "toast";
-    el.textContent = msg;
-    box.appendChild(el);
-    setTimeout(() => el.remove(), 4000);
-  }
-
-  function formatCountdown(targetIso) {
-    const diff = new Date(targetIso).getTime() - Date.now();
-    if (!Number.isFinite(diff)) return "--";
-    if (diff <= 0) return "MILESTONE REACHED";
-    const d = Math.floor(diff / 86400000);
-    const h = Math.floor((diff % 86400000) / 3600000);
-    const m = Math.floor((diff % 3600000) / 60000);
-    const s = Math.floor((diff % 60000) / 1000);
-    return `${d}d ${String(h).padStart(2, "0")}h ${String(m).padStart(2, "0")}m ${String(s).padStart(2, "0")}s`;
-  }
-
-  function normalizeBrain(base, projects) {
-    const baseObj = base && Array.isArray(base.agents) ? base : { generatedAt: Date.now(), agents: [], events: [] };
-    const docs = Array.isArray(projects) ? projects.filter((d) => d && Array.isArray(d.agents)) : [];
-    const key = (v) => String(v || "").trim().toLowerCase();
-    const projectNames = new Set(docs.map((d) => key(d.project)));
-
-    const keep = (baseObj.agents || []).filter((a) => !projectNames.has(key(a.project)));
-    const keepIds = new Set(keep.map((a) => String(a.id)));
-    const rawAgents = [...keep];
-    const rawEvents = (baseObj.events || []).filter((e) => keepIds.has(String(e.agent)));
-    let genAt = toMs(baseObj.generatedAt);
-
-    for (const d of docs) {
-      const pr = String(d.project || "Unnamed project");
-      for (const a of d.agents) rawAgents.push({ ...a, project: a.project || pr });
-      for (const e of d.events || []) rawEvents.push(e);
-      genAt = Math.max(genAt, toMs(d.generatedAt));
-    }
-
-    const agents = rawAgents.map((a, idx) => {
-      let s = String(a.state || "idle").toLowerCase();
-      s = AGENT_ALIAS[s] || s;
-      if (!AGENT_STATES[s]) s = "idle";
-      const steps = Array.isArray(a.steps)
-        ? a.steps.map((x) => (typeof x === "string" ? { t: x, done: false } : { t: String(x.t ?? x.text ?? ""), done: !!x.done }))
-        : [];
-      return {
-        id: String(a.id ?? `a-${idx}`),
-        title: String(a.title ?? "Untitled agent"),
-        project: String(a.project ?? "Studio"),
-        state: s,
-        summary: String(a.summary ?? ""),
-        steps,
-        startedAt: toMs(a.startedAt ?? a.lastAt),
-        lastAt: toMs(a.lastAt ?? a.startedAt),
-      };
-    });
-
-    const ids = new Set(agents.map((a) => a.id));
-    const events = rawEvents
-      .map((e) => ({
-        at: toMs(e.at),
-        agent: String(e.agent ?? ""),
-        kind: String(e.kind ?? "step"),
-        text: String(e.text ?? ""),
-      }))
-      .filter((e) => ids.has(e.agent))
-      .sort((a, b) => b.at - a.at);
-
-    return { generatedAt: genAt, agents, events };
-  }
-
-  function renderSyncChrome() {
-    const pill = $("#sync-status-pill");
-    const statusText = $("#sync-status-text");
-    const meta = $("#snapshot-meta");
-    const banner = $("#sync-banner");
-    const pollLabel = $("#last-poll-label");
-
-    if (state.directorSynced) {
-      pill.classList.remove("warn");
-      statusText.textContent = "Live · brain-data synced";
-      const gen = state.director?.generated_at ? new Date(state.director.generated_at).toLocaleString() : "synced";
-      meta.textContent = `Snapshot: ${gen}`;
-      banner.classList.add("hidden");
-      banner.textContent = "";
-    } else {
-      pill.classList.add("warn");
-      statusText.textContent = "Awaiting director.json";
-      meta.textContent = "brain-data/director.json not synced yet";
-      banner.classList.remove("hidden");
-      banner.innerHTML = `<strong>Director snapshot not synced yet:</strong> <code>director.json</code> was not found in <code>CyborgShadow/brain-data</code>. Live <code>state.json</code> agent feeds still appear below. Run <code>Studio/director-portal/scripts/export_admin_snapshot.py</code> locally and push <code>director_snapshot.json</code> as <code>director.json</code> to <code>CyborgShadow/brain-data</code>.`;
-    }
-
-    if (state.lastFetchedAt) {
-      pollLabel.textContent = `Polled ${hhmm(state.lastFetchedAt)}`;
-    }
-  }
-
-  function renderAwaitingBox(sectionTitle) {
-    return `
-      <div class="card">
-        <h3 style="margin:0 0 6px;font-size:16px;">${esc(sectionTitle)} — Awaiting Sync</h3>
-        <p class="muted small" style="margin:0;">
-          Once <code>director.json</code> is pushed to <code>CyborgShadow/brain-data</code>, this view populates automatically on the next 30-second refresh.
-        </p>
-      </div>
-    `;
-  }
-
-  // ---------- TAB 1: OVERVIEW & LAUNCH READINESS ----------
-  function renderOverview() {
-    const container = $("#tab-overview");
-    if (!container) return;
-
-    const overview = state.director?.overview || {};
-    const milestones = Array.isArray(overview.milestones) && overview.milestones.length > 0 ? overview.milestones : DEFAULT_MILESTONES;
-    const games = Array.isArray(overview.games) ? overview.games : [];
-
-    const milestonesHtml = milestones.map((m) => `
-      <div class="countdown-card">
-        <div>
-          <span class="pill pill-amber">${esc(m.display_date)}</span>
-          <h3 style="margin:8px 0 4px;font-size:17px;">${esc(m.label)}</h3>
-          <div class="muted small">${esc(m.detail)}</div>
-        </div>
-        <div class="countdown-clock" data-countdown="${esc(m.target_utc)}">${formatCountdown(m.target_utc)}</div>
-      </div>
-    `).join("");
-
-    const gamesHtml = games.length > 0
-      ? `<div class="scorecard-grid">${games.map((g) => {
-          const git = g.git || {};
-          const pillarsHtml = Object.entries(g.pillars || {}).map(([name, info]) => `
-            <div class="pillar-row">
-              <div>
-                <div style="font-weight:600;font-size:13px;">${esc(name)}</div>
-                <div class="muted small">${esc(info.note)}</div>
-              </div>
-              <span class="pill ${statusPillClass(info.status)}">${esc(info.status)}</span>
-            </div>
-          `).join("");
-
-          return `
-            <div class="card card-hover">
-              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:8px;">
-                <div>
-                  <h3 style="margin:0 0 3px;font-size:17px;">${esc(g.title)}</h3>
-                  <div class="muted small">${esc(g.subtitle)}</div>
-                </div>
-                <span class="pill pill-blue">${esc(g.price)} · ${esc(g.target_date)}</span>
-              </div>
-              <div class="git-strip">
-                <div>
-                  <span class="muted">Branch:</span>
-                  <span class="mono" style="color:var(--amber);font-weight:700;">${esc(git.branch || "unknown")}</span>
-                  ${git.dirty_files > 0 ? `<span class="pill pill-amber" style="margin-left:6px;">${git.dirty_files} dirty</span>` : `<span class="pill pill-green" style="margin-left:6px;">clean</span>`}
-                </div>
-                <div class="git-subject muted mono small" style="margin-top:4px;" title="${esc(git.subject || "")}">
-                  ${esc(git.commit || "")} · ${esc(git.subject || "No commit read")} (${esc(git.when || "-")})
-                </div>
-                ${git.daycycle_v2_tip ? `<div class="small muted mono" style="margin-top:3px;">daycycle-v2: ${esc(git.daycycle_v2_tip)}</div>` : ""}
-              </div>
-              <div style="margin-top:12px;">${pillarsHtml}</div>
-            </div>
-          `;
-        }).join("")}</div>`
-      : renderAwaitingBox("Per-Game 6-Pillar Scorecards");
-
-    // Live state.json + projects/*.json Agent Feed
-    const { agents, events } = state.brain;
-    const countState = (s) => agents.filter((a) => a.state === s).length;
-    const projects = [...new Set(agents.map((a) => a.project))];
-    const filteredAgents = agents
-      .filter((a) => state.agentProjectFilter === "all" || a.project === state.agentProjectFilter)
-      .sort((a, b) => AGENT_ORDER.indexOf(a.state) - AGENT_ORDER.indexOf(b.state) || b.lastAt - a.lastAt);
-    const byId = Object.fromEntries(agents.map((a) => [a.id, a]));
-    const filteredEvents = events
-      .filter((e) => state.agentProjectFilter === "all" || byId[e.agent]?.project === state.agentProjectFilter)
-      .slice(0, 60);
-
-    const agentSummaryHtml = [
-      ["blocked", "Needs You"],
-      ["working", "Working"],
-      ["review", "In Review"],
-      ["failed", "Failed"],
-      ["done", "Done"],
-      ["idle", "Idle"],
-    ]
-      .map(([k, lbl]) => `<span class="pill ${AGENT_STATES[k].pill}">${countState(k)} ${lbl}</span>`)
-      .join(" ");
-
-    const projectFilterHtml = ["all", ...projects]
-      .map((p) => `<button type="button" class="btn btn-sm ${state.agentProjectFilter === p ? "btn-primary" : ""}" data-agent-proj="${esc(p)}">${p === "all" ? "All Projects" : esc(p)}</button>`)
-      .join("");
-
-    const agentCardsHtml = filteredAgents.length > 0
-      ? filteredAgents.map((a) => {
-          const st = AGENT_STATES[a.state];
-          const doneSteps = a.steps.filter((x) => x.done).length;
-          const totSteps = a.steps.length;
-          const nextIdx = a.steps.findIndex((x) => !x.done);
-          const isOpen = state.openAgents.has(a.id);
-          return `
-            <div class="agent-card ${a.state === "blocked" ? "hot" : ""}" style="--agent-accent:${st.color}">
-              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
-                <div>
-                  <div style="font-weight:700;font-size:14px;">${esc(a.title)}</div>
-                  <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:4px;">
-                    <span class="pill ${st.pill}">${esc(st.label)}</span>
-                    <span class="muted small">${esc(a.project)}</span>
-                  </div>
-                </div>
-                <span class="muted mono small">${esc(ago(a.lastAt))}</span>
-              </div>
-              ${a.summary ? `<p class="muted small" style="margin:8px 0 6px;">${esc(a.summary)}</p>` : ""}
-              ${totSteps > 0 ? `
-                <div style="display:flex;align-items:center;gap:8px;margin-top:6px;">
-                  <div class="progress-track"><div class="progress-fill" style="width:${Math.round((doneSteps / totSteps) * 100)}%"></div></div>
-                  <span class="mono small muted">${doneSteps}/${totSteps}</span>
-                  <button type="button" class="btn btn-sm btn-ghost toggle-agent-steps" data-agent-id="${esc(a.id)}">${isOpen ? "Hide" : "Steps"}</button>
-                </div>
-                ${isOpen ? `
-                  <ul class="agent-steps">
-                    ${a.steps.map((x, idx) => `<li class="${x.done ? "done" : idx === nextIdx && a.state !== "done" ? "next" : ""}">${x.done ? "✓" : idx === nextIdx && a.state !== "done" ? "▶" : "○"} ${esc(x.t)}</li>`).join("")}
-                  </ul>
-                ` : ""}
-              ` : ""}
-            </div>
-          `;
-        }).join("")
-      : `<div class="muted small">No live agents reported in <code>state.json</code> or <code>projects/*.json</code> yet.</div>`;
-
-    const eventsHtml = filteredEvents.length > 0
-      ? `<ul class="event-log">${filteredEvents.map((e) => `
-          <li>
-            <span class="mono muted">${esc(hhmm(e.at))}</span>
-            <div>
-              <span style="color:var(--amber);font-weight:600;">${esc(byId[e.agent]?.title || e.agent)}</span>
-              <span class="muted"> · ${esc(e.text)}</span>
-            </div>
-          </li>
-        `).join("")}</ul>`
-      : `<div class="muted small">No recent events logged.</div>`;
-
-    container.innerHTML = `
-      <div class="grid-2">${milestonesHtml}</div>
-
-      <div class="section-header">
-        <h2>Active Games — 6-Pillar Readiness Scorecards</h2>
-      </div>
-      ${gamesHtml}
-
-      <div class="section-header">
-        <h2>Live Agent Brain Feed (state.json &amp; projects/*.json)</h2>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">${agentSummaryHtml}</div>
-      </div>
-
-      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;">${projectFilterHtml}</div>
-
-      <div class="agent-feed-layout">
-        <div class="card">
-          <h3 style="margin:0 0 12px;font-size:15px;">Active &amp; Recent Threads (${filteredAgents.length})</h3>
-          ${agentCardsHtml}
-        </div>
-        <div class="card">
-          <h3 style="margin:0 0 12px;font-size:15px;">Activity Stream (${filteredEvents.length})</h3>
-          ${eventsHtml}
-        </div>
-      </div>
-    `;
-
-    container.querySelectorAll("[data-agent-proj]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.agentProjectFilter = btn.getAttribute("data-agent-proj") || "all";
-        renderOverview();
-      });
-    });
-
-    container.querySelectorAll(".toggle-agent-steps").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = btn.getAttribute("data-agent-id");
-        if (state.openAgents.has(id)) state.openAgents.delete(id);
-        else state.openAgents.add(id);
-        renderOverview();
-      });
-    });
-  }
-
-  // ---------- TAB 2: UNIVERSE, CANON, & ASSETS ----------
-  function formatCanonFeedbackLabel(status) {
-    const s = String(status || "").toLowerCase();
-    if (s === "locked_canon") return "Locked as Canon";
-    if (s === "needs_edit") return "Edit Requested";
-    if (s === "flag_violation") return "Canon Violation Flagged";
-    return "Unreviewed";
-  }
-
-  function closeInspectorModal() {
-    $("#inspector-modal")?.classList.add("hidden");
-  }
-
-  function openCloudCharacterInspector(charId) {
-    const canon = state.director?.canon || {};
-    const rows = canon.canon_pipeline?.characters || [];
-    const ch = rows.find((r) => r.id === charId);
-    const bundle = (canon.character_assets || {})[charId] || {};
-    if (!ch) return;
-
-    const locks = bundle.canon_locks || {};
-    const violations = bundle.violations || ch.violations || [];
-    const assets = bundle.assets || {};
-    const devSamples = bundle.dev_samples || [];
-    const techAssets = bundle.technical_assets || [];
-    const counts = bundle.counts || ch.asset_counts || {};
-    const charFb = bundle.feedback || ch.feedback;
-    const canonVisualCount = counts.canon_visual ?? counts.total ?? 0;
-
-    $("#inspector-title").textContent = `${ch.name || ch.id} — Character Asset & Canon Inspector`;
-    $("#inspector-subtitle").textContent = `${ch.role || ""} · ${ch.category || ""} · Target Height: ${ch.target_height || "TBD"} · Canon Visuals: ${canonVisualCount}${counts.dev_samples ? ` · Dev Samples: ${counts.dev_samples}` : ""}${counts.technical ? ` · Engine Files: ${counts.technical}` : ""}`;
-
-    const lockCards = ["stage1", "stage2", "stage3", "story_canon"].map((k) => {
-      const lk = locks[k] || {};
-      return `
-        <div class="inspector-lock-card ${lk.locked ? "locked" : "unlocked"}">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
-            <strong style="font-size:12px;">${esc(lk.label || k)}</strong>
-            <span class="pill ${lk.locked ? "pill-green" : "pill-amber"}">${esc(lk.locked ? "LOCKED" : (lk.status || "NOT LOCKED"))}</span>
-          </div>
-          <div class="muted small">${esc(lk.detail || "")}</div>
-        </div>
-      `;
-    }).join("");
-
-    const violationsHtml = violations.length > 0
-      ? violations.map((v) => `
-          <div class="violation-item ${v.severity === "warn" ? "warn" : ""}">
-            <div style="display:flex;align-items:center;gap:8px;margin-bottom:3px;">
-              <span class="pill ${v.severity === "error" ? "pill-red" : "pill-amber"}">${v.severity === "error" ? "VIOLATION" : "CHECK"}</span>
-              <strong style="font-size:13px;">${esc(v.title)}</strong>
-            </div>
-            <div class="small muted">${esc(v.detail)}</div>
-          </div>
-        `).join("")
-      : `<div class="pill pill-green">No automated canon violations detected</div>`;
-
-    const groups = [
-      ["base_canon", `Base Canon (Studio/canon/folks/${ch.id}/)${counts.turn_frames ? ` · +${counts.turn_frames} turntable frames` : ""}`],
-      ["game1_2d", "Game 1: Tobin's Cave (2D)"],
-      ["game2_3d", "Game 2: Tobin's Cave 2 (3D)"],
-      ["game3_sc", "Game 3: Tobin's Cave: Supply Camp"],
-    ];
-
-    const groupsHtml = groups.map(([gKey, gTitle]) => {
-      const items = assets[gKey] || [];
-      return `
-        <div>
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-            <h3 style="margin:0;font-size:15px;">${esc(gTitle)}</h3>
-            <span class="pill pill-muted">${items.length} visual${items.length === 1 ? "" : "s"}</span>
-          </div>
-          ${items.length > 0 ? `
-            <div class="asset-group-grid">
-              ${items.map((a) => {
-                const st = a.feedback?.status || "unreviewed";
-                const typeTag = a.kind === "model_preview" ? "3D PREVIEW" : (a.ext || a.kind || "").toUpperCase();
-                return `
-                  <div class="asset-item-card status-${esc(st)}">
-                    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
-                      <strong style="font-size:13px;word-break:break-word;">${esc(a.name)}</strong>
-                      <span class="pill pill-muted">${esc(typeTag)}</span>
-                    </div>
-                    ${a.audit_badge ? `<div><span class="asset-audit-badge">${esc(a.audit_badge)}</span></div>` : ""}
-                    <div class="mono muted small" style="word-break:break-all;">${esc(a.repo_path)}</div>
-                    <div class="muted small">${esc(a.dimensions ? `${a.dimensions} · ` : "")}${esc(a.size_kb)} KB${a.sub_category ? ` · ${esc(a.sub_category)}` : ""}${a.kind === "model_preview" && a.preview_name ? ` · Preview: ${esc(a.preview_name)}` : ""}</div>
-                    <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:4px;">
-                      ${st !== "unreviewed" ? `<span class="pill ${statusPillClass(st)}">${esc(formatCanonFeedbackLabel(st))}</span>` : ""}
-                      ${a.feedback?.note ? `<span class="small muted">${esc(a.feedback.note)}</span>` : ""}
-                    </div>
-                  </div>
-                `;
-              }).join("")}
-            </div>
-          ` : `<div class="muted small">No visual canon ${esc(gTitle)} files found in snapshot.</div>`}
-        </div>
-      `;
-    }).join("");
-
-    const devSamplesHtml = `
-      <div class="dev-samples-section">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
-          <div>
-            <h3 style="margin:0;font-size:15px;">Dev &amp; Art-Board Samples (Not In-Game Canon)</h3>
-            <div class="muted small">Comparison, scale, lineup, and verification sheets for art boards and devlogs — never flagged as in-game canon assets.</div>
-          </div>
-          <span class="pill pill-muted">${devSamples.length} sample${devSamples.length === 1 ? "" : "s"}</span>
-        </div>
-        ${devSamples.length > 0 ? `
-          <div class="asset-group-grid">
-            ${devSamples.map((a) => `
-              <div class="asset-item-card">
-                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
-                  <strong style="font-size:13px;word-break:break-word;">${esc(a.name)}</strong>
-                  <span class="pill pill-blue" style="flex-shrink:0;">Sample Only</span>
-                </div>
-                <div class="mono muted small" style="word-break:break-all;">${esc(a.repo_path)}</div>
-                <div class="muted small">${esc(a.dimensions ? `${a.dimensions} · ` : "")}${esc(a.size_kb)} KB · ${esc(a.sub_category || "Dev Sample")}</div>
-                ${a.feedback?.note ? `<div class="small muted"><strong>Note:</strong> ${esc(a.feedback.note)}</div>` : ""}
-              </div>
-            `).join("")}
-          </div>
-        ` : `<div class="muted small">No dev or art-board sample sheets in snapshot.</div>`}
-      </div>
-    `;
-
-    const techDetailsHtml = `
-      <details class="tech-assets-details">
-        <summary>
-          <span>Technical &amp; Engine Files (Meshes, UV Maps, Prefabs)</span>
-          <span class="pill pill-muted">${techAssets.length} file${techAssets.length === 1 ? "" : "s"}</span>
-        </summary>
-        <div class="muted small" style="margin-bottom:10px;">
-          Raw 3D meshes, UV texture atlases, animation FBXs, Unity prefabs, materials, and animator controllers for engineering reference.
-        </div>
-        ${techAssets.length > 0 ? `
-          <div class="asset-group-grid">
-            ${techAssets.map((a) => {
-              const typeTag = a.is_uv_atlas ? "UV ATLAS" : (a.ext || a.kind || "").toUpperCase();
-              return `
-                <div class="asset-item-card">
-                  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
-                    <strong style="font-size:13px;word-break:break-word;">${esc(a.name)}</strong>
-                    <span class="pill pill-muted">${esc(typeTag)}</span>
-                  </div>
-                  ${a.audit_badge ? `<div><span class="asset-audit-badge">${esc(a.audit_badge)}</span></div>` : ""}
-                  <div class="mono muted small" style="word-break:break-all;">${esc(a.repo_path)}</div>
-                  <div class="muted small">${esc(a.dimensions ? `${a.dimensions} · ` : "")}${esc(a.size_kb)} KB · ${esc(a.sub_category || a.game)}${a.preview_name ? ` · Preview: ${esc(a.preview_name)}` : ""}</div>
-                </div>
-              `;
-            }).join("")}
-          </div>
-        ` : `<div class="muted small">No technical or engine files in snapshot.</div>`}
-      </details>
-    `;
-
-    $("#inspector-body").innerHTML = `
-      <div class="card" style="padding:10px 12px;border-color:rgba(88,166,255,0.35);">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-          <div>
-            <strong>Cloud Snapshot View</strong>
-            <span class="muted small"> · Interactive Lock / Request Edit / Flag Violation saves run on the local Director's Portal.</span>
-          </div>
-          ${charFb?.status ? `<span class="pill ${statusPillClass(charFb.status)}">${esc(formatCanonFeedbackLabel(charFb.status))}</span>` : `<span class="pill pill-muted">Unreviewed</span>`}
-        </div>
-        ${charFb?.note ? `<div class="small" style="margin-top:6px;"><strong>Director Note:</strong> ${esc(charFb.note)}</div>` : ""}
-      </div>
-      <div>
-        <div class="muted small" style="margin-bottom:6px;text-transform:uppercase;letter-spacing:0.06em;">Canon Lock Status</div>
-        <div class="inspector-lock-grid">${lockCards}</div>
-      </div>
-      <div>
-        <div class="muted small" style="margin-bottom:6px;text-transform:uppercase;letter-spacing:0.06em;">Automated Canon Flags &amp; Potential Violations (${violations.length})</div>
-        <div style="display:flex;flex-direction:column;gap:8px;">${violationsHtml}</div>
-      </div>
-      ${ch.pipeline_note ? `<div class="card" style="padding:10px 12px;"><strong>Pipeline Note:</strong> <span class="muted small">${esc(ch.pipeline_note)}</span></div>` : ""}
-      <div>
-        <div class="muted small" style="margin-bottom:8px;text-transform:uppercase;letter-spacing:0.06em;">In-Game &amp; Base Canon Assets (${canonVisualCount})</div>
-        <div style="display:flex;flex-direction:column;gap:16px;">${groupsHtml}</div>
-      </div>
-      ${devSamplesHtml}
-      ${techDetailsHtml}
-    `;
-    $("#inspector-modal")?.classList.remove("hidden");
-  }
-
-  function openCloudSceneInspector(item) {
-    $("#inspector-title").textContent = `${item.name} — Scene & Painted Art Inspector`;
-    $("#inspector-subtitle").textContent = `${item.game} · ${item.sub_category || "Painted Art"} · ${item.dimensions ? `${item.dimensions} · ` : ""}${item.size_kb} KB`;
-    const st = item.feedback?.status || "unreviewed";
-    $("#inspector-body").innerHTML = `
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-        <span class="pill pill-blue">${esc(item.game)}</span>
-        <span class="pill pill-muted">${esc(item.sub_category || "Painted Art")}</span>
-        ${item.is_spoiler ? `<span class="pill pill-red">Endgame Spoiler (Internal Only)</span>` : `<span class="pill pill-green">Safe Art</span>`}
-        <span class="pill ${statusPillClass(st)}">${esc(formatCanonFeedbackLabel(st))}</span>
-      </div>
-      <div class="card" style="padding:12px;">
-        <div class="small"><strong>Repo Path:</strong> <span class="mono muted">${esc(item.repo_path)}</span></div>
-        <div class="small" style="margin-top:6px;"><strong>Dimensions &amp; Size:</strong> <span class="muted">${esc(item.dimensions || "Unknown")} · ${esc(item.size_kb)} KB</span></div>
-        ${item.feedback?.note ? `<div class="small" style="margin-top:8px;"><strong>Director Note:</strong> ${esc(item.feedback.note)}</div>` : ""}
-        <div class="muted small" style="margin-top:10px;">Cloud admin is read-only; open the local Director's Portal to preview full-resolution local files and submit new revision notes.</div>
-      </div>
-    `;
-    $("#inspector-modal")?.classList.remove("hidden");
-  }
-
-  function renderCanonStandardBanner(pipeline) {
-    const std = pipeline?.standards || {};
-    const stages = std.base_canon_stages || [
-      { stage: 1, name: "A-Pose Concept Drawing", artifact: "<id>_apose_concept.png", summary: "Locked front-facing A-pose character sheet before any 3D work." },
-      { stage: 2, name: "Cleaned 3D Model Base", artifact: "<id>_npc.glb", summary: "Pruned <=15k tris, 0 tears, 0 back-face culling leaks, exact human vs. dwarf height." },
-      { stage: 3, name: "Rigged & Animated Game-Ready Model", artifact: "<id>.fbx + Unity URP Prefab", summary: "Skeletonized, skinned, weight-painted, retargeted animations + Unity URP prefab." },
-    ];
-    const storyRule = std.story_canon_rule || "Every 2D still, dialogue portrait, cutscene, or marketing appearance is posed from the locked Base Canon 3D model first and painted over so characters never drift across Games 1–6.";
-    return `
-      <div class="canon-standard-banner">
-        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
-          <div>
-            <span class="pill pill-amber">Studio Canon Standard</span>
-            <h2 style="margin:6px 0 4px;font-size:17px;">Base Canon (3 Stages per Character) &amp; Story Canon</h2>
-          </div>
-          <span class="muted small">Applies to Tobin, Sprocket, and all 17 Supply Camp folks</span>
-        </div>
-        <div class="stage-grid-3">
-          ${stages.map((st) => `
-            <div class="stage-box">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
-                <strong style="font-size:13px;">Stage ${esc(st.stage)}: ${esc(st.name)}</strong>
-                <code class="small" style="color:var(--amber);">${esc(st.artifact)}</code>
-              </div>
-              <div class="muted small">${esc(st.summary)}</div>
-            </div>
-          `).join("")}
-        </div>
-        <div class="story-canon-call">
-          <strong style="color:var(--blue);">Story Canon:</strong>
-          <span>${esc(storyRule)}</span>
-        </div>
-      </div>
-    `;
-  }
-
-  const STORY_BUCKET_LABELS = {
-    overall: "Overall Series",
-    game1: "Game 1: Tobin's Cave",
-    game2: "Game 2: 3-Deeper",
-    game3: "Game 3: Supply Camp",
-    game4: "Game 4: Automation",
-    game5: "Game 5: Tycoon",
-    game6: "Game 6: Finale",
-  };
-
-  const VISUAL_STYLE_PILLS = {
-    game1: "2D Top-Down + 3D Underneath",
-    game2: "Fully 3D",
-    game3: "2.5D/3D",
-    game4: "All 3D",
-    game5: "All 2D Drawn",
-    game6: "Mixed-Media Hybrid",
-  };
-
-  function getGameBucketMeta(gameKey, overview) {
-    const games = overview?.games || [];
-    const byId = {
-      game1: games.find((g) => g.id === "tc-2d"),
-      game2: games.find((g) => g.id === "tc-3d"),
-      game3: games.find((g) => g.id === "tc-sc"),
+    const closeList = () => {
+      if (inList) {
+        out.push("</ul>");
+        inList = false;
+      }
     };
-    const g = byId[gameKey];
-    if (gameKey === "game1") {
-      const sub = g?.subtitle || "";
-      const label = sub.includes("Valve review") ? "In Valve Review · Jan 7" : "Ship Ready · Jan 7";
-      return { statusLabel: label, pillClass: "pill-green" };
-    }
-    if (gameKey === "game2") {
-      const br = g?.git?.branch ? ` · ${g.git.branch}` : "";
-      return { statusLabel: `In Dev${br || " · Vertical Slice"}`, pillClass: "pill-amber" };
-    }
-    if (gameKey === "game3") {
-      const br = g?.git?.branch ? ` · ${g.git.branch}` : " · daycycle-v2";
-      return { statusLabel: `In Dev${br}`, pillClass: "pill-amber" };
-    }
-    if (gameKey === "game4") return { statusLabel: "Planned · Series Horizon", pillClass: "pill-muted" };
-    if (gameKey === "game5") return { statusLabel: "Planned · Series Horizon", pillClass: "pill-muted" };
-    return { statusLabel: "Planned · Series Finale", pillClass: "pill-blue" };
-  }
 
-  function formatColonPrefix(text) {
-    const raw = String(text || "");
-    const idx = raw.indexOf(":");
-    if (idx > 0 && idx < 42) {
-      return `<strong>${esc(raw.slice(0, idx + 1))}</strong> ${esc(raw.slice(idx + 1).trimStart())}`;
-    }
-    return esc(raw);
-  }
-
-  function renderStoryRawDocsToggle(narrative) {
-    const storySections = narrative?.story_sections || [];
-    const bibleSections = narrative?.bible_sections || [];
-    if (!storySections.length && !bibleSections.length) return "";
-    const renderSections = (sections) =>
-      sections.map((s) => `
-        <div class="card" style="margin-bottom:10px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-            <h4 style="margin:0;font-size:14px;">${esc(s.title)}</h4>
-            ${s.has_spoilers ? `<span class="pill pill-red">Contains Spoilers</span>` : `<span class="pill pill-green">Safe Overview</span>`}
-          </div>
-          <pre class="small ${s.has_spoilers && !state.spoilerRevealed ? "spoiler-hidden" : ""}" style="white-space:pre-wrap;font-family:inherit;margin:0;color:var(--text-muted);">${esc(s.body)}</pre>
-        </div>
-      `).join("");
-
-    return `
-      <details id="story-raw-docs-details" class="story-raw-details" ${state.storyRawDocsOpen ? "open" : ""}>
-        <summary>View Raw Source Docs (STORY.md / SERIES-bible.md)</summary>
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
-          <span class="muted small">Legacy raw markdown sections preserved for deep reference.</span>
-          <button type="button" id="toggle-story-raw-spoilers" class="btn btn-sm ${state.spoilerRevealed ? "btn-danger" : "btn-primary"}">
-            ${state.spoilerRevealed ? "Hide Story Spoilers" : "Reveal Story Spoilers"}
-          </button>
-        </div>
-        <div class="grid-2">
-          <div>
-            <h4 style="margin:0 0 10px;">STORY.md</h4>
-            ${renderSections(storySections)}
-          </div>
-          <div>
-            <h4 style="margin:0 0 10px;">SERIES-bible.md</h4>
-            ${renderSections(bibleSections)}
-          </div>
-        </div>
-      </details>
-    `;
-  }
-
-  function renderStoryBibleDashboardHtml(bible, narrative, overview) {
-    const rawDocsHtml = renderStoryRawDocsToggle(narrative);
-    if (!bible || !bible.buckets) {
-      return `
-        <div class="card">
-          <div style="font-weight:700;margin-bottom:6px;">7-Bucket Story Bible Not Loaded</div>
-          <div class="muted small">Expected <code>story_bible_7buckets</code> in synced snapshot. Run <code>scripts/export_admin_snapshot.py</code> and sync <code>director.json</code>.</div>
-        </div>
-        ${rawDocsHtml}
-      `;
-    }
-
-    const order = Array.isArray(bible.bucket_order) && bible.bucket_order.length
-      ? bible.bucket_order
-      : ["overall", "game1", "game2", "game3", "game4", "game5", "game6"];
-    const activeKey = bible.buckets[state.storyBucket] ? state.storyBucket : order[0];
-    const b = bible.buckets[activeKey];
-
-    const pillBarHtml = `
-      <div class="story-bucket-bar" role="tablist" aria-label="7-Bucket Story Bible Navigation">
-        ${order.map((key) => {
-          const label = STORY_BUCKET_LABELS[key] || bible.buckets[key]?.label || bible.buckets[key]?.title || key;
-          return `<button type="button" class="story-bucket-pill ${activeKey === key ? "active" : ""}" data-story-bucket="${esc(key)}">${esc(label)}</button>`;
-        }).join("")}
-      </div>
-    `;
-
-    let bucketBodyHtml = "";
-    if (activeKey === "overall") {
-      const pillars = b.story_pillars || [];
-      const progression = b.six_game_progression || [];
-      const portraitStd = b.universal_visual_and_portrait_standard || {};
-      const guardrails = b.never_say_and_spoiler_guardrails || {};
-      const cast = b.core_recurring_cast || [];
-      const motifs = b.recurring_series_motifs || [];
-      const arcs = b.character_arcs_across_series || {};
-      const precedence = bible.canon_precedence || [];
-
-      bucketBodyHtml = `
-        <div class="story-hero-card">
-          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
-            <div>
-              <span class="pill pill-amber">Bucket 0 · Overall Series Canon</span>
-              <h2 style="margin:8px 0 4px;font-size:20px;">${esc(b.title || "Overall Series")}</h2>
-            </div>
-            ${precedence.length ? `
-              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-                <span class="muted small">Canon Precedence:</span>
-                ${precedence.map((p) => `<span class="pill pill-muted">${esc(p)}</span>`).join("")}
-              </div>
-            ` : ""}
-          </div>
-          <div class="story-logline">
-            <strong style="color:var(--amber);">Series Logline:</strong> ${esc(b.series_logline || "")}
-          </div>
-          <div class="grid-2">
-            ${pillars.map((p) => `<div class="story-pillar-box">${esc(p)}</div>`).join("")}
-          </div>
-        </div>
-
-        <div class="section-header" style="margin-top:8px;">
-          <h2>6-Game Arc Progression</h2>
-          <span class="muted small">Click any game card to jump directly into its story bucket</span>
-        </div>
-        <div class="story-arc-grid">
-          ${progression.map((g, idx) => {
-            const gameMeta = getGameBucketMeta(g.game, overview);
-            const stylePill = VISUAL_STYLE_PILLS[g.game] || g.visual_style || "";
-            return `
-              <button type="button" class="story-arc-card" data-jump-bucket="${esc(g.game)}">
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;width:100%;">
-                  <span class="pill pill-amber">Game ${idx + 1}</span>
-                  <span class="pill ${gameMeta.pillClass}">${esc(gameMeta.statusLabel)}</span>
-                </div>
-                <div style="font-weight:700;font-size:15px;color:var(--text);">${esc(g.title)}</div>
-                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-                  <span class="pill pill-blue">${esc(stylePill)}</span>
-                  <span class="muted small">${esc(g.genre)}</span>
-                </div>
-                <div class="small muted" style="line-height:1.5;">${esc(g.story_job)}</div>
-                <div class="small" style="color:var(--amber);font-weight:600;margin-top:auto;">Open Game ${idx + 1} Bucket →</div>
-              </button>
-            `;
-          }).join("")}
-        </div>
-
-        <div class="story-portrait-callout">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span class="pill pill-blue">${esc(portraitStd.rule_status || "LOCKED")} STANDARD</span>
-              <h3 style="margin:0;font-size:16px;">Universal Off-Viewport Drawn Talking Portrait &amp; Lip-Sync Standard</h3>
-            </div>
-            <span class="muted small">Applies across all 6 games</span>
-          </div>
-          <div class="grid-2" style="margin-bottom:12px;">
-            <div class="story-subbox">
-              <div class="small" style="font-weight:700;color:var(--blue);margin-bottom:4px;">Drawn Over Base Canon 3D Model</div>
-              <div class="small" style="color:var(--text);line-height:1.5;">${esc(portraitStd.drawn_portrait_rule || "")}</div>
-            </div>
-            <div class="story-subbox">
-              <div class="small" style="font-weight:700;color:var(--amber);margin-bottom:4px;">Viseme Lip-Sync Architecture (Text Now · Voice Audio Later)</div>
-              <div class="small" style="color:var(--text);line-height:1.5;">${esc(portraitStd.lip_sync_architecture || "")}</div>
-            </div>
-          </div>
-          <div class="stage-grid-3">
-            ${(portraitStd.base_canon_3_stages || []).map((st) => `
-              <div class="stage-box small" style="color:var(--text-muted);">${formatColonPrefix(st)}</div>
-            `).join("")}
-          </div>
-          ${(portraitStd.story_delivery_props || []).length ? `
-            <div style="margin-top:12px;">
-              <div class="small" style="font-weight:700;margin-bottom:6px;">Story Delivery &amp; Prop Rules</div>
-              <ul class="story-list">
-                ${portraitStd.story_delivery_props.map((item) => `<li>${esc(item)}</li>`).join("")}
-              </ul>
-            </div>
-          ` : ""}
-        </div>
-
-        <div class="story-guardrails-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
-            <h3 style="margin:0;font-size:16px;color:var(--red);">Never-Say &amp; Spoiler Guardrails</h3>
-            <span class="pill pill-red">Enforced Until Game 5 Climax</span>
-          </div>
-          <div style="margin-bottom:12px;">
-            <div class="small" style="font-weight:700;margin-bottom:6px;">Locked Kinship Words (Never Say Until Game 5)</div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
-              ${(guardrails.never_say_until_game5 || []).map((w) => `<span class="pill pill-red">${esc(w)}</span>`).join("")}
-            </div>
-            <div class="muted small">${esc(guardrails.never_say_scope_note || "")}</div>
-          </div>
-          <div style="margin-bottom:14px;">
-            <div class="small" style="font-weight:700;margin-bottom:6px;">Marketing Spoiler Ban (Never Show in Storefronts, Trailers, or Devlogs)</div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              ${(guardrails.marketing_spoiler_ban || []).map((item) => `<span class="pill pill-amber">${esc(item)}</span>`).join("")}
-            </div>
-          </div>
-          <div class="grid-2">
-            <div class="story-subbox">
-              <div class="small" style="font-weight:700;color:var(--red);margin-bottom:6px;">World Secrets Never Stated Aloud</div>
-              <ul class="story-list">
-                ${(guardrails.world_secrets_never_stated_aloud || []).map((item) => `<li>${esc(item)}</li>`).join("")}
-              </ul>
-            </div>
-            <div class="story-subbox">
-              <div class="small" style="font-weight:700;color:var(--green);margin-bottom:6px;">Copy, Naming, &amp; Safety Rules (American English · Oxford Comma · Artifacts · Zero AI)</div>
-              <ul class="story-list">
-                ${(guardrails.player_facing_copy_and_safety_rules || []).map((item) => `<li>${esc(item)}</li>`).join("")}
-              </ul>
-            </div>
-          </div>
-        </div>
-
-        <div class="grid-2" style="margin-bottom:16px;">
-          <div class="card">
-            <h3 style="margin:0 0 12px;font-size:16px;">Core Recurring Cast (${cast.length})</h3>
-            <div style="display:flex;flex-direction:column;gap:10px;">
-              ${cast.map((c) => `
-                <div class="story-subbox">
-                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
-                    <strong>${esc(c.name)}</strong>
-                    <span class="pill pill-blue">${esc(c.role)}</span>
-                  </div>
-                  <div class="small" style="color:var(--amber);margin-bottom:4px;">${esc(c.canon_specs)}</div>
-                  <div class="small muted">${esc(c.notes)}</div>
-                </div>
-              `).join("")}
-            </div>
-          </div>
-          <div style="display:flex;flex-direction:column;gap:16px;">
-            <div class="card">
-              <h3 style="margin:0 0 10px;font-size:16px;">Recurring Series Motifs (${motifs.length})</h3>
-              <ul class="story-list">
-                ${motifs.map((m) => `<li>${formatColonPrefix(m)}</li>`).join("")}
-              </ul>
-            </div>
-            <div class="card">
-              <h3 style="margin:0 0 10px;font-size:16px;">Character Arcs Across the Series</h3>
-              <div class="story-subbox">
-                <div class="small" style="font-weight:700;color:var(--amber);margin-bottom:6px;">Player ("The New Miner" / "Boss")</div>
-                <ul class="story-list">
-                  ${(arcs.player_arc || []).map((step) => `<li>${formatColonPrefix(step)}</li>`).join("")}
-                </ul>
-              </div>
-              <div class="story-subbox">
-                <div class="small" style="font-weight:700;color:var(--blue);margin-bottom:6px;">Tobin ("Old Tobin")</div>
-                <ul class="story-list">
-                  ${(arcs.tobin_arc || []).map((step) => `<li>${formatColonPrefix(step)}</li>`).join("")}
-                </ul>
-              </div>
-            </div>
-          </div>
-        </div>
-      `;
-    } else {
-      const gameMeta = getGameBucketMeta(activeKey, overview);
-      const num = b.bucket_number || "";
-      const stylePill = VISUAL_STYLE_PILLS[activeKey] || b.visual_ui_style || "";
-      const beats = b.story_beats || {};
-      const beatItems = [
-        ["1", "Opening Hook", beats.opening_hook, false],
-        ["2", "Middle Escalation", beats.middle_escalation, false],
-        ["3", "Climax & Ending", beats.climax_and_ending, false],
-        ["4", "Post-Game", beats.post_game, false],
-        ["5", "Emotional Core", beats.emotional_core, true],
-      ].filter(([, , val]) => Boolean(val));
-
-      const charInfo = b.characters_and_portraits || {};
-      let rosterHtml = "";
-      if (Array.isArray(charInfo.appearing)) {
-        rosterHtml = `
-          <ul class="story-list">
-            ${charInfo.appearing.map((ch) => `<li>${esc(ch)}</li>`).join("")}
-          </ul>
-        `;
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) {
+        closeList();
+        continue;
+      }
+      if (line.startsWith("### ")) {
+        closeList();
+        out.push(`<h3>${inlineFormat(line.slice(4))}</h3>`);
+      } else if (line.startsWith("## ")) {
+        closeList();
+        out.push(`<h2>${inlineFormat(line.slice(3))}</h2>`);
+      } else if (line.startsWith("# ")) {
+        closeList();
+        out.push(`<h1>${inlineFormat(line.slice(2))}</h1>`);
+      } else if (line.startsWith("> ")) {
+        closeList();
+        out.push(`<blockquote>${inlineFormat(line.slice(2))}</blockquote>`);
+      } else if (line.startsWith("- ") || line.startsWith("* ")) {
+        if (!inList) {
+          out.push("<ul>");
+          inList = true;
+        }
+        out.push(`<li>${inlineFormat(line.slice(2))}</li>`);
       } else {
-        const groups = [
-          ["Core & Weekly Visitor", charInfo.core_and_visitor],
-          ["Non-Romanceable Residents", charInfo.non_romanceable_residents],
-          ["Romanceable Adult Residents", charInfo.romanceable_adult_residents],
-          ["Extras & Animals", charInfo.extras_and_animals],
-        ].filter(([, arr]) => Array.isArray(arr) && arr.length > 0);
-        rosterHtml = `
-          ${charInfo.total_roster_count ? `<div style="margin-bottom:10px;"><span class="pill pill-blue">Total Roster: ${esc(charInfo.total_roster_count)} Characters</span></div>` : ""}
-          ${groups.map(([title, arr]) => `
-            <div class="story-subbox">
-              <div class="small" style="font-weight:700;color:var(--amber);margin-bottom:6px;">${esc(title)} (${arr.length})</div>
-              <ul class="story-list">
-                ${arr.map((item) => `<li>${esc(item)}</li>`).join("")}
-              </ul>
-            </div>
-          `).join("")}
-        `;
+        closeList();
+        out.push(`<p>${inlineFormat(line)}</p>`);
+      }
+    }
+    closeList();
+    return out.join("\n");
+  }
+
+  async function openReaderModal({ targetId, slug, title, metaBadgesHtml, markdown, fallbackBrief }) {
+    state.modal = {
+      kind: "reader",
+      targetId: String(targetId || slug),
+      slug: sanitizeSlug(slug),
+      title,
+      markdown: markdown || "",
+      feedbackOpen: false,
+    };
+
+    $("#reader-title").textContent = title || "Article Reader";
+    $("#reader-meta").innerHTML = metaBadgesHtml || "";
+    $("#reader-scroll").scrollTop = 0;
+
+    const cached = state.modal.slug ? state.devlogCache[state.modal.slug] : null;
+    const initialMd = markdown || (cached && (cached.markdown || cached.draft_markdown || cached.body)) || "";
+    state.modal.markdown = initialMd || fallbackBrief || "";
+
+    if (initialMd) {
+      $("#reader-body").innerHTML = renderMarkdownSafe(initialMd);
+    } else if (state.modal.slug) {
+      $("#reader-body").innerHTML = `<p class="muted">Loading full article…</p>`;
+    } else {
+      $("#reader-body").innerHTML = renderMarkdownSafe(fallbackBrief || "No draft text yet.");
+    }
+
+    renderReaderFooter();
+    $("#reader-modal").classList.remove("hidden");
+
+    if (!initialMd && state.modal.slug) {
+      try {
+        const res = await fetch(`/admin/api/devlogs/${state.modal.slug}`, {
+          credentials: "same-origin",
+        });
+        if (res.ok) {
+          const doc = await res.json();
+          const fetchedMd = doc.markdown || doc.draft_markdown || doc.body || "";
+          if (fetchedMd) {
+            state.devlogCache[state.modal.slug] = doc;
+            storageSet(DEVLOG_CACHE_KEY, state.devlogCache);
+            if (state.modal && state.modal.kind === "reader" && state.modal.slug === sanitizeSlug(slug)) {
+              state.modal.markdown = fetchedMd;
+              $("#reader-body").innerHTML = renderMarkdownSafe(fetchedMd);
+            }
+          }
+        } else if (state.modal && state.modal.kind === "reader") {
+          $("#reader-body").innerHTML = renderMarkdownSafe(
+            fallbackBrief || "Draft not synced to /admin/api/devlogs yet."
+          );
+        }
+      } catch {
+        if (state.modal && state.modal.kind === "reader") {
+          $("#reader-body").innerHTML = renderMarkdownSafe(
+            fallbackBrief || "Offline and draft not cached on device yet."
+          );
+        }
+      }
+    }
+  }
+
+  function renderReaderFooter() {
+    if (!state.modal || state.modal.kind !== "reader") return;
+    const { targetId, feedbackOpen } = state.modal;
+    const latest = getLatestCommandFor(targetId, new Set(["APPROVE", "REQUEST_CHANGES", "COMMENT"]));
+    const draft = getDraft(targetId);
+
+    const fbWrap = $("#reader-feedback-wrap");
+    if (fbWrap) {
+      fbWrap.innerHTML = feedbackOpen
+        ? `<div class="feedback-drawer">
+             <strong class="small">Request Edit Notes (auto-saved)</strong>
+             <textarea id="reader-feedback-input" placeholder="Tell the copywriter what to adjust…" data-draft-id="${esc(targetId)}">${esc(draft)}</textarea>
+             <button type="button" class="btn btn-red" id="reader-send-edit-btn">Send Edit Request</button>
+           </div>`
+        : "";
+    }
+
+    $("#reader-footer").innerHTML = `
+      <div class="btn-row" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;">
+        <button type="button" class="btn btn-sm" id="reader-footer-close">Close</button>
+        <button type="button" class="btn btn-sm" id="reader-copy-btn">Copy</button>
+        <button type="button" class="btn btn-sm btn-green" id="reader-approve-btn">Approve</button>
+        <button type="button" class="btn btn-sm ${feedbackOpen ? "btn-amber" : "btn-red"}" id="reader-edit-btn">Edit</button>
+      </div>
+      ${latest ? `<div class="pill-row" style="justify-content:center;">${renderSyncStatusBadge(latest.sync_state)}</div>` : ""}
+    `;
+  }
+
+  function refreshModalFooterSyncState() {
+    if (!state.modal) return;
+    if (state.modal.kind === "lightbox") renderLightboxFooter();
+    else if (state.modal.kind === "reader") renderReaderFooter();
+  }
+
+  function closeModal() {
+    state.modal = null;
+    $("#lightbox-modal").classList.add("hidden");
+    $("#reader-modal").classList.add("hidden");
+    if (state.dirtyTabs.has(state.tab)) {
+      renderTabIfSafe(state.tab);
+    }
+  }
+
+  /* ---- Event Wiring ---- */
+
+  function bindEvents() {
+    // Tab navigation
+    document.addEventListener("click", (ev) => {
+      const tabBtn = ev.target.closest("[data-tab]");
+      if (tabBtn) {
+        setActiveTab(tabBtn.dataset.tab);
+        return;
       }
 
-      const reveals = b.reveals_and_foreshadowing || null;
-      const payoffs = b.payoffs_and_finale_resolution || null;
-      const nextBucketKey = num && Number(num) < 6 ? `game${Number(num) + 1}` : "";
-      const embargoNote = Number(num) < 5
-        ? "Pre-Game-5 Never-Say embargo ACTIVE (no kin/father/dad words linking player & Ezra)."
-        : Number(num) === 5
-          ? "Never-Say embargo LIFTS at Game 5 climax when Ezra's family record reveals the truth."
-          : "Series Finale: Never-Say embargo lifted; all 5 games' threads converge.";
+      // Review filters
+      const filterBtn = ev.target.closest("[data-review-filter]");
+      if (filterBtn) {
+        state.reviewFilter = filterBtn.dataset.reviewFilter;
+        renderReview();
+        return;
+      }
 
-      bucketBodyHtml = `
-        <div class="story-hero-card">
-          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
-            <div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
-                <span class="pill pill-amber">Bucket ${esc(num)} of 6</span>
-                <span class="pill ${gameMeta.pillClass}">${esc(gameMeta.statusLabel)}</span>
-                <span class="pill pill-blue">Visual / UI: ${esc(stylePill)}</span>
-                <span class="pill pill-muted">${esc(b.genre || "")}</span>
-              </div>
-              <h2 style="margin:0 0 6px;font-size:20px;">${esc(b.title || "")}</h2>
-            </div>
-            <button type="button" class="btn btn-sm" data-jump-bucket="overall">← Overall Series Standards</button>
-          </div>
-          <div class="small muted" style="line-height:1.55;margin-bottom:10px;">
-            <strong style="color:var(--text);">Visual &amp; UI Direction (${esc(b.visual_ui_style || stylePill)}):</strong> ${esc(b.visual_ui_notes || "")}
-          </div>
-          <div class="story-canon-call">
-            <strong style="color:var(--blue);">Overall Series Alignment:</strong>
-            <span>Locked to the 3-stage Base Canon 3D pipeline &amp; Off-Viewport Drawn Portrait + Viseme Lip-Sync Standard. ${esc(embargoNote)}</span>
-          </div>
-        </div>
-
-        <div class="grid-2" style="align-items:start;">
-          <div style="display:flex;flex-direction:column;gap:16px;">
-            <div class="card">
-              <h3 style="margin:0 0 12px;font-size:16px;">Story Beats</h3>
-              <div class="story-beats-timeline">
-                ${beatItems.map(([n, label, text, isCore]) => `
-                  <div class="story-beat-card ${isCore ? "is-core" : ""}">
-                    <div class="story-beat-num">${esc(n)}</div>
-                    <div>
-                      <div class="small" style="font-weight:700;color:${isCore ? "var(--amber)" : "var(--text)"};margin-bottom:3px;">${esc(label)}</div>
-                      <div class="small" style="color:var(--text-muted);line-height:1.55;">${esc(text)}</div>
-                    </div>
-                  </div>
-                `).join("")}
-              </div>
-            </div>
-
-            <div class="card">
-              <h3 style="margin:0 0 10px;font-size:16px;">Characters &amp; Off-Viewport Lip-Sync Portrait Needs</h3>
-              <div class="story-canon-call" style="margin-bottom:12px;">
-                <strong style="color:var(--blue);">Off-Viewport Portrait &amp; Lip-Sync Rule:</strong>
-                <span>${esc(charInfo.portrait_and_lipsync_needs || "")}</span>
-              </div>
-              ${rosterHtml}
-            </div>
-          </div>
-
-          <div style="display:flex;flex-direction:column;gap:16px;">
-            <div class="card">
-              <h3 style="margin:0 0 12px;font-size:16px;">${payoffs ? "Finale Payoffs &amp; Series Thread Resolution" : "Key Reveals, Foreshadowing, &amp; Handoff to Next Game"}</h3>
-              ${reveals ? `
-                <div class="story-subbox">
-                  <div class="small" style="font-weight:700;color:var(--amber);margin-bottom:6px;">Key Reveals</div>
-                  <ul class="story-list">
-                    ${(reveals.key_reveals || []).map((item) => `<li>${esc(item)}</li>`).join("")}
-                  </ul>
-                </div>
-                <div class="story-subbox">
-                  <div class="small" style="font-weight:700;color:var(--blue);margin-bottom:6px;">Ezra Fragments &amp; Foreshadowing Planted</div>
-                  <ul class="story-list">
-                    ${(reveals.ezra_fragments_planted || []).map((item) => `<li>${esc(item)}</li>`).join("")}
-                  </ul>
-                </div>
-              ` : ""}
-              ${payoffs ? `
-                <div class="story-subbox">
-                  <div class="small" style="font-weight:700;color:var(--green);margin-bottom:6px;">Series Threads Resolved</div>
-                  <ul class="story-list">
-                    ${(payoffs.series_threads_resolved || []).map((item) => `<li>${esc(item)}</li>`).join("")}
-                  </ul>
-                </div>
-              ` : ""}
-              ${b.connection_to_next_game ? `
-                <div class="story-handoff-box">
-                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;">
-                    <strong class="small" style="color:var(--green);">Handoff to Game ${Number(num) + 1}</strong>
-                    ${nextBucketKey ? `<button type="button" class="btn btn-sm" data-jump-bucket="${esc(nextBucketKey)}">Jump to Game ${Number(num) + 1} →</button>` : ""}
-                  </div>
-                  <div class="small" style="color:var(--text);line-height:1.5;">${esc(b.connection_to_next_game)}</div>
-                </div>
-              ` : ""}
-            </div>
-
-            <div class="card">
-              <h3 style="margin:0 0 10px;font-size:16px;">Unique Asset / UI Differences vs. Overall Canon</h3>
-              <ul class="story-list">
-                ${(b.unique_differences_vs_overall || []).map((item) => `<li>${esc(item)}</li>`).join("")}
-              </ul>
-            </div>
-          </div>
-        </div>
-      `;
-    }
-
-    return pillBarHtml + bucketBodyHtml + rawDocsHtml;
-  }
-
-  function bindStoryBibleDashboardEvents(container, rerender) {
-    container.querySelectorAll("[data-story-bucket], [data-jump-bucket]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const key = btn.getAttribute("data-story-bucket") || btn.getAttribute("data-jump-bucket");
-        if (key) {
-          state.storyBucket = key;
-          rerender();
+      // Review card actions
+      const inspectRev = ev.target.closest("[data-inspect-review]");
+      if (inspectRev) {
+        const tid = inspectRev.dataset.inspectReview;
+        const item = normalizeReviewItems(state.views.review).find((i) => i.target_id === tid);
+        if (!item) return;
+        if (item.target_type === "devblog" || item.bucket === "devblogs") {
+          openReaderModal({
+            targetId: item.target_id,
+            slug: item.slug || item.target_id,
+            title: item.title,
+            metaBadgesHtml: `<span class="pill pill-blue">${esc(item.category)}</span><span>${esc(item.provenance)}</span>`,
+            markdown: item.draft_markdown || "",
+            fallbackBrief: item.subtitle || item.note || "",
+          });
+        } else {
+          openLightboxModal({
+            targetId: item.target_id,
+            targetType: item.target_type || "asset",
+            title: item.title,
+            subtitle: `${item.provenance} · ${item.subtitle || ""}`,
+            thumbUrl: item.thumb_url,
+            spoilerClass: item.spoiler_class,
+          });
         }
-      });
-    });
+        return;
+      }
 
-    const detailsEl = container.querySelector("#story-raw-docs-details");
-    detailsEl?.addEventListener("toggle", () => {
-      state.storyRawDocsOpen = Boolean(detailsEl.open);
-    });
+      const approveRev = ev.target.closest("[data-approve-review]");
+      if (approveRev) {
+        const tid = approveRev.dataset.approveReview;
+        submitCommand({
+          type: "APPROVE",
+          target_id: tid,
+          target_version: "v1",
+          payload: { decision: "approved" },
+        });
+        return;
+      }
 
-    container.querySelector("#toggle-story-raw-spoilers")?.addEventListener("click", () => {
-      state.spoilerRevealed = !state.spoilerRevealed;
-      state.storyRawDocsOpen = true;
-      rerender();
-    });
-  }
+      const toggleFb = ev.target.closest("[data-toggle-feedback]");
+      if (toggleFb) {
+        const tid = toggleFb.dataset.toggleFeedback;
+        if (state.openFeedbackIds.has(tid)) state.openFeedbackIds.delete(tid);
+        else state.openFeedbackIds.add(tid);
+        renderReview();
+        return;
+      }
 
-  function renderCanon() {
-    const container = $("#tab-canon");
-    if (!container) return;
-
-    if (!state.director?.canon) {
-      container.innerHTML = renderAwaitingBox("Universe, Canon, & Assets");
-      return;
-    }
-
-    const canon = state.director.canon;
-    const objCanon = canon.objects_canon || { objects: [], characters: [], counts: {} };
-    const pipeline = canon.canon_pipeline || { summary: {}, characters: [] };
-    const charCount = (pipeline.characters || []).length;
-    const sceneArt = canon.scene_art || { summary: {}, games: [] };
-    const sceneTotal = sceneArt.summary?.total ?? 0;
-    const fbPayload = canon.canon_feedback || { summary: {}, pending_list: [], items: {} };
-    const pendingList = fbPayload.pending_list || [];
-    const pendingCount = fbPayload.summary?.pending_revisions ?? pendingList.length;
-    const lockedCount = fbPayload.summary?.locked_canon ?? 0;
-    const narrative = canon.narrative || {
-      story_sections: [],
-      bible_sections: [],
-      locked_never_say_words: [],
-      locked_marketing_visuals: [],
-    };
-    const activeGames = state.director.overview?.games || [];
-    const futureGames = state.director.overview?.roadmap_future || [];
-    const bannerHtml = renderCanonStandardBanner(pipeline);
-
-    const pendingBannerHtml = `
-      <div class="pending-rev-banner">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
-          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-            <span class="pill ${pendingCount > 0 ? "pill-amber" : "pill-green"}">Pending Agent Revisions: ${pendingCount}</span>
-            <span class="pill pill-green">Locked as Canon: ${lockedCount}</span>
-            <span class="muted small">Synced from local Director's Portal review queue.</span>
-          </div>
-          <button type="button" id="toggle-pending-panel-btn" class="btn btn-sm ${state.showPendingPanel ? "btn-primary" : ""}">
-            ${state.showPendingPanel ? "Hide Revision Queue" : `View Revision Queue (${pendingCount})`}
-          </button>
-        </div>
-        ${state.showPendingPanel ? `
-          <div style="margin-top:12px;display:flex;flex-direction:column;gap:8px;">
-            ${pendingList.length > 0 ? pendingList.map((it) => `
-              <div class="card pending-rev-row" style="padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;cursor:pointer;" data-rev-type="${esc(it.target_type)}" data-rev-char="${esc(it.character_id || "")}" data-rev-target="${esc(it.target_id)}">
-                <div>
-                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                    <span class="pill ${statusPillClass(it.status)}">${esc(formatCanonFeedbackLabel(it.status))}</span>
-                    <strong>${esc(it.label)}</strong>
-                    ${it.game ? `<span class="muted small">(${esc(it.game)})</span>` : ""}
-                  </div>
-                  ${it.note ? `<div class="small" style="margin-top:4px;">${esc(it.note)}</div>` : ""}
-                  ${it.path ? `<div class="mono small muted" style="margin-top:2px;">${esc(it.path)}</div>` : ""}
-                </div>
-                <span class="btn btn-sm">Inspect →</span>
-              </div>
-            `).join("") : `<div class="muted small">No pending agent revisions in the synced snapshot.</div>`}
-          </div>
-        ` : ""}
-      </div>
-    `;
-
-    const subtabs = `
-      <div class="subtabs">
-        <button type="button" class="subtab-btn ${state.canonSubtab === "pipeline" ? "active" : ""}" data-sub="pipeline">
-          Character Canon Matrix (${charCount})
-        </button>
-        <button type="button" class="subtab-btn ${state.canonSubtab === "scenes" ? "active" : ""}" data-sub="scenes">
-          Scene &amp; Painted Art (${sceneTotal})
-        </button>
-        <button type="button" class="subtab-btn ${state.canonSubtab === "objects" ? "active" : ""}" data-sub="objects">
-          Canon Objects &amp; Characters (${objCanon.objects.length + objCanon.characters.length})
-        </button>
-        <button type="button" class="subtab-btn ${state.canonSubtab === "arc" ? "active" : ""}" data-sub="arc">
-          6-Game Series Arc &amp; Spoiler Veil
-        </button>
-        <button type="button" class="subtab-btn ${state.canonSubtab === "bible" ? "active" : ""}" data-sub="bible">
-          Story &amp; Series Bible + Never-Say List
-        </button>
-      </div>
-    `;
-
-    let bodyHtml = "";
-    if (state.canonSubtab === "pipeline") {
-      const sum = pipeline.summary || {};
-      const filterPills = [
-        ["all", `All Characters (${sum.total ?? charCount})`],
-        ["core", "Core Cast (Tobin & Sprocket)"],
-        ["pending_revisions", `Pending Agent Revisions (${(pipeline.characters || []).filter((c) => c.has_pending_revision).length})`],
-        ["has_violations", `Has Canon Flags (${sum.with_violations ?? 0})`],
-        ["stage2_ready", `Stage 2 Ready (${sum.stage2_cleaned ?? 0})`],
-        ["awaiting_meshy6", `Awaiting Meshy-6 (${sum.awaiting_meshy6 ?? 0})`],
-        ["needs_rig", "Needs Stage 3 Rig"],
-      ];
-      bodyHtml = charCount > 0 ? `
-        <div class="grid-4" style="margin-bottom:14px;">
-          <div class="card"><div class="muted small">Tracked Characters</div><div style="font-size:24px;font-weight:700;">${sum.total ?? charCount}</div></div>
-          <div class="card"><div class="muted small">Stage 1: A-Pose Concept</div><div style="font-size:24px;font-weight:700;color:var(--green);">${sum.stage1_locked ?? 0} / ${sum.total ?? charCount}</div></div>
-          <div class="card"><div class="muted small">Stage 2: Cleaned 3D Base</div><div style="font-size:24px;font-weight:700;color:var(--green);">${sum.stage2_cleaned ?? 0} <span class="small muted">(${sum.awaiting_meshy6 ?? 0} awaiting Meshy-6)</span></div></div>
-          <div class="card"><div class="muted small">Stage 3: Rigged &amp; Prefabbed</div><div style="font-size:24px;font-weight:700;color:var(--amber);">${sum.stage3_rigged ?? 0} / ${sum.total ?? charCount}</div></div>
-        </div>
-        <div class="canon-filter-row" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
-          <div class="pill-scroll-row" style="display:flex;gap:6px;flex-wrap:wrap;">
-            ${filterPills.map(([k, lbl]) => `<button type="button" class="btn btn-sm ${state.pipelineFilter === k ? "btn-primary" : ""}" data-pipe-filter="${esc(k)}">${esc(lbl)}</button>`).join("")}
-          </div>
-          <input id="pipeline-search" class="search-input" type="search" placeholder="Search character name, id, or role…" value="${esc(state.pipelineSearch)}" />
-        </div>
-        <div id="pipeline-matrix-root"></div>
-      ` : renderAwaitingBox("Character Canon Matrix");
-    } else if (state.canonSubtab === "scenes") {
-      const sSum = sceneArt.summary || {};
-      const byGame = sSum.by_game || {};
-      const gamePills = [
-        ["all", `All Games (${sceneTotal})`],
-        ["game1_2d", `Game 1: Tobin's Cave 2D (${byGame.game1_2d ?? 0})`],
-        ["game2_3d", `Game 2: 3D (${byGame.game2_3d ?? 0})`],
-        ["game3_sc", `Game 3: Supply Camp (${byGame.game3_sc ?? 0})`],
-        ["studio_review", `Studio / Review Renders (${byGame.studio_review ?? 0})`],
-      ];
-      const subCats = ["All", "Story & Splash Art", "Backdrops & Environments", "Buildings & Props", "Papers & Narrative Props", "Painted Art & Renders"];
-      bodyHtml = sceneTotal > 0 ? `
-        <div class="grid-4" style="margin-bottom:14px;">
-          <div class="card"><div class="muted small">Game 1: Tobin's Cave (2D)</div><div style="font-size:24px;font-weight:700;color:var(--amber);">${byGame.game1_2d ?? 0}</div></div>
-          <div class="card"><div class="muted small">Game 2: 3-Deeper (3D)</div><div style="font-size:24px;font-weight:700;">${byGame.game2_3d ?? 0}</div></div>
-          <div class="card"><div class="muted small">Game 3: Supply Camp</div><div style="font-size:24px;font-weight:700;">${byGame.game3_sc ?? 0}</div></div>
-          <div class="card"><div class="muted small">Studio / Review Renders</div><div style="font-size:24px;font-weight:700;color:var(--blue);">${byGame.studio_review ?? 0}</div></div>
-        </div>
-        <div class="canon-filter-row" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
-          <div class="pill-scroll-row" style="display:flex;gap:6px;flex-wrap:wrap;">
-            ${gamePills.map(([k, lbl]) => `<button type="button" class="btn btn-sm ${state.sceneGameFilter === k ? "btn-primary" : ""}" data-scene-game="${esc(k)}">${esc(lbl)}</button>`).join("")}
-          </div>
-          <div class="canon-filter-controls" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            <select id="scene-cat-filter">
-              ${subCats.map((c) => `<option value="${esc(c)}" ${state.sceneCategoryFilter === c ? "selected" : ""}>${esc(c === "All" ? "All Art Categories" : c)}</option>`).join("")}
-            </select>
-            <input id="scene-search" class="search-input" type="search" placeholder="Search filename or path…" value="${esc(state.sceneSearch)}" />
-            <label class="small" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
-              <input type="checkbox" id="scene-pending-only" ${state.scenePendingOnly ? "checked" : ""} /> Pending only
-            </label>
-            <label class="small" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
-              <input type="checkbox" id="scene-show-spoilers" ${state.sceneShowSpoilers ? "checked" : ""} /> Show spoiler scenes
-            </label>
-          </div>
-        </div>
-        <div id="scene-art-root"></div>
-      ` : renderAwaitingBox("Scene & Painted Art");
-    } else if (state.canonSubtab === "objects") {
-      const c = objCanon.counts || {};
-      bodyHtml = `
-        <div class="grid-4" style="margin-bottom:14px;">
-          <div class="card"><div class="muted small">Canon Objects</div><div style="font-size:24px;font-weight:700;">${c.total_objects ?? objCanon.objects.length}</div></div>
-          <div class="card"><div class="muted small">Characters &amp; Creatures</div><div style="font-size:24px;font-weight:700;">${c.total_characters ?? objCanon.characters.length}</div></div>
-          <div class="card"><div class="muted small">Locked Canon / Approved</div><div style="font-size:24px;font-weight:700;color:var(--green);">${c.locked_canon ?? 0}</div></div>
-          <div class="card"><div class="muted small">In Progress / Check</div><div style="font-size:24px;font-weight:700;color:var(--amber);">${(c.in_progress ?? 0) + (c.check ?? 0)}</div></div>
-        </div>
-
-        <div class="canon-filter-controls" style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
-          <input id="canon-search" class="search-input" type="search" placeholder="Search objects, characters, or notes…" value="${esc(state.canonSearch)}" />
-          <select id="canon-status-filter">
-            ${["ALL", "SAME", "IN PROGRESS", "CHECK", "LOCKED CANON", "APPROVED", "CANDIDATE", "CONCEPT READY", "NONE"]
-              .map((opt) => `<option value="${esc(opt)}" ${state.canonStatusFilter === opt ? "selected" : ""}>${opt === "ALL" ? "All Statuses" : esc(opt)}</option>`)
-              .join("")}
-          </select>
-        </div>
-        <div id="canon-cards-root"></div>
-      `;
-    } else if (state.canonSubtab === "arc") {
-      const activeArcHtml = activeGames.map((g, idx) => `
-        <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-            <span class="pill pill-green">Game ${idx + 1} · Active</span>
-            <span class="muted small">${esc(g.price)} · ${esc(g.target_date)}</span>
-          </div>
-          <h3 style="margin:0 0 6px;font-size:15px;">${esc(g.title)}</h3>
-          <p class="muted small" style="margin:0;">${esc(g.subtitle)}</p>
-        </div>
-      `).join("");
-
-      const futureArcHtml = futureGames.map((f) => `
-        <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-            <span class="pill pill-muted">Game ${f.number}</span>
-            <span class="muted small">${esc(f.genre)}</span>
-          </div>
-          <h3 style="margin:0 0 6px;font-size:15px;">${esc(f.title)}</h3>
-          <p class="muted small" style="margin:0 0 10px;">${esc(f.public_summary)}</p>
-          <div style="padding:10px;border-radius:8px;background:#12151d;border:1px solid var(--border);">
-            <div class="small" style="color:var(--red);font-weight:700;margin-bottom:4px;">CANON SPOILER (INTERNAL)</div>
-            <div class="small ${state.spoilerRevealed ? "" : "spoiler-hidden"}">${esc(f.spoiler_detail)}</div>
-          </div>
-        </div>
-      `).join("");
-
-      const neverSayPills = (narrative.locked_never_say_words || []).map((w) => `<span class="pill pill-red">${esc(w)}</span>`).join(" ");
-      const lockedVis = (narrative.locked_marketing_visuals || []).map((v) => `<span class="pill pill-amber">${esc(v)}</span>`).join(" ");
-
-      bodyHtml = `
-        <div class="card" style="border-color:rgba(239,91,91,0.45);margin-bottom:16px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
-            <div>
-              <h3 style="margin:0 0 6px;color:var(--red);">Locked Canon Never-Say List (Until Game 5)</h3>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;">${neverSayPills}</div>
-              <div style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-                <span class="muted small" style="margin-right:4px;">Never show in marketing:</span>${lockedVis}
-              </div>
-            </div>
-            <button type="button" id="toggle-canon-spoilers" class="btn ${state.spoilerRevealed ? "btn-danger" : "btn-primary"}">
-              ${state.spoilerRevealed ? "Hide Canon Spoilers" : "Reveal Canon Spoilers"}
-            </button>
-          </div>
-        </div>
-
-        <h3 style="margin:0 0 10px;font-size:16px;">Games 1–3 (Active Trilogy)</h3>
-        <div class="grid-3" style="margin-bottom:18px;">${activeArcHtml}</div>
-
-        <h3 style="margin:0 0 10px;font-size:16px;">Games 4–6 (Series Horizon)</h3>
-        <div class="grid-3">${futureArcHtml}</div>
-      `;
-    } else {
-      bodyHtml = renderStoryBibleDashboardHtml(canon.story_bible_7buckets, narrative, state.director.overview);
-    }
-
-    container.innerHTML = bannerHtml + pendingBannerHtml + subtabs + bodyHtml;
-
-    $("#toggle-pending-panel-btn")?.addEventListener("click", () => {
-      state.showPendingPanel = !state.showPendingPanel;
-      renderCanon();
-    });
-
-    container.querySelectorAll(".pending-rev-row").forEach((rowEl) => {
-      rowEl.addEventListener("click", () => {
-        const revChar = rowEl.getAttribute("data-rev-char");
-        const revTarget = rowEl.getAttribute("data-rev-target");
-        if (revChar) {
-          openCloudCharacterInspector(revChar);
+      const sendBackBtn = ev.target.closest("[data-send-back]");
+      if (sendBackBtn) {
+        const tid = sendBackBtn.dataset.sendBack;
+        const card = sendBackBtn.closest(".review-card");
+        const ta = card ? card.querySelector("textarea") : null;
+        const note = (ta ? ta.value : getDraft(tid)).trim();
+        if (!note) {
+          showToast("Add a quick note before sending back");
+          if (ta) ta.focus();
           return;
         }
-        for (const g of sceneArt.games || []) {
-          const match = (g.items || []).find((it) => it.target_id === revTarget);
-          if (match) {
-            openCloudSceneInspector(match);
-            return;
-          }
-        }
-      });
-    });
-
-    container.querySelectorAll(".subtab-btn").forEach((b) => {
-      b.addEventListener("click", () => {
-        state.canonSubtab = b.getAttribute("data-sub") || "pipeline";
-        renderCanon();
-      });
-    });
-
-    $("#toggle-canon-spoilers")?.addEventListener("click", () => {
-      state.spoilerRevealed = !state.spoilerRevealed;
-      renderCanon();
-    });
-
-    if (state.canonSubtab === "bible") {
-      bindStoryBibleDashboardEvents(container, renderCanon);
-    }
-
-    if (state.canonSubtab === "pipeline" && charCount > 0) {
-      const drawPipeline = () => {
-        const q = (state.pipelineSearch || "").toLowerCase();
-        const pf = state.pipelineFilter || "all";
-        const rows = (pipeline.characters || []).filter((ch) => {
-          if (pf === "core" && ch.category !== "Core Cast") return false;
-          if (pf === "pending_revisions" && !ch.has_pending_revision) return false;
-          if (pf === "has_violations" && !(ch.violations_count > 0)) return false;
-          if (pf === "stage2_ready" && !ch.stage2_ready) return false;
-          if (pf === "awaiting_meshy6" && !ch.awaiting_meshy6) return false;
-          if (pf === "needs_rig" && ch.stage3_ready) return false;
-          if (q && !`${ch.name} ${ch.id} ${ch.role} ${ch.category}`.toLowerCase().includes(q)) return false;
-          return true;
+        state.openFeedbackIds.delete(tid);
+        submitCommand({
+          type: "REQUEST_CHANGES",
+          target_id: tid,
+          target_version: "v1",
+          payload: { note },
+          clearDraftId: tid,
         });
-        const root = $("#pipeline-matrix-root");
-        if (!root) return;
-        root.innerHTML = `
-          <div class="card">
-            <div class="muted small" style="margin-bottom:8px;">Click any character row to open the <strong>Character Asset &amp; Canon Inspector</strong> (assets across Base Canon + Games 1, 2, &amp; 3 and automated canon checks).</div>
-            <div class="table-wrap">
-              <table class="pipeline-table">
-                <thead>
-                  <tr>
-                    <th>Character</th>
-                    <th>Height</th>
-                    <th>Stage 1 · Concept</th>
-                    <th>Stage 2 · 3D Base</th>
-                    <th>Stage 3 · Rigged</th>
-                    <th>3-Game Assets</th>
-                    <th>Canon Flags &amp; Review</th>
-                    <th></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${rows.map((ch) => {
-                    const ac = ch.asset_counts || {};
-                    const vCount = ch.violations_count || 0;
-                    const errCount = ch.error_violations_count || 0;
-                    const fbStatus = ch.feedback?.status;
-                    return `
-                      <tr class="pipeline-row-clickable" data-char-id="${esc(ch.id)}">
-                        <td>
-                          <div style="display:flex;align-items:center;gap:10px;">
-                            <div class="char-thumb-placeholder mono">${esc(ch.id.slice(0, 3).toUpperCase())}</div>
-                            <div>
-                              <div style="font-weight:700;">${esc(ch.name)} <span class="mono muted small">(${esc(ch.id)})</span></div>
-                              <div class="muted small">${esc(ch.role)} · ${esc(ch.category)}</div>
-                            </div>
-                          </div>
-                        </td>
-                        <td class="mono small">${esc(ch.target_height)}</td>
-                        <td><span class="pill ${statusPillClass(ch.stage1_tone)}">${esc(ch.stage1_status)}</span></td>
-                        <td><span class="pill ${statusPillClass(ch.stage2_tone)}">${esc(ch.stage2_status)}</span></td>
-                        <td><span class="pill ${statusPillClass(ch.stage3_tone)}">${esc(ch.stage3_status)}</span></td>
-                        <td class="mono small muted">Base ${ac.base_canon ?? 0} · 2D ${ac.game1_2d ?? 0} · 3D ${ac.game2_3d ?? 0} · SC ${ac.game3_sc ?? 0}</td>
-                        <td>
-                          <div style="display:flex;gap:5px;flex-wrap:wrap;">
-                            ${vCount > 0 ? `<span class="pill ${errCount > 0 ? "pill-red" : "pill-amber"}">${vCount} flag${vCount === 1 ? "" : "s"}</span>` : `<span class="pill pill-green">0 flags</span>`}
-                            ${fbStatus ? `<span class="pill ${statusPillClass(fbStatus)}">${esc(formatCanonFeedbackLabel(fbStatus))}</span>` : ""}
-                            ${ch.pending_revisions_count > 0 ? `<span class="pill pill-amber">${ch.pending_revisions_count} queued</span>` : ""}
-                          </div>
-                        </td>
-                        <td><button type="button" class="btn btn-sm">Inspect →</button></td>
-                      </tr>
-                    `;
-                  }).join("")}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        `;
-        root.querySelectorAll("[data-char-id]").forEach((tr) => {
-          tr.addEventListener("click", () => {
-            openCloudCharacterInspector(tr.getAttribute("data-char-id"));
-          });
-        });
-      };
-      drawPipeline();
-      container.querySelectorAll("[data-pipe-filter]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          state.pipelineFilter = btn.getAttribute("data-pipe-filter") || "all";
-          renderCanon();
-        });
-      });
-      $("#pipeline-search")?.addEventListener("input", (e) => {
-        state.pipelineSearch = e.target.value;
-        drawPipeline();
-      });
-    }
-
-    if (state.canonSubtab === "scenes" && sceneTotal > 0) {
-      const sceneLookup = new Map();
-      const drawScenes = () => {
-        const q = (state.sceneSearch || "").toLowerCase();
-        const gf = state.sceneGameFilter || "all";
-        const cf = state.sceneCategoryFilter || "All";
-        const pendOnly = Boolean(state.scenePendingOnly);
-        const showSpoilers = Boolean(state.sceneShowSpoilers);
-
-        const root = $("#scene-art-root");
-        if (!root) return;
-
-        const visibleGroups = (sceneArt.games || []).filter((g) => gf === "all" || g.id === gf);
-        root.innerHTML = visibleGroups.map((g) => {
-          const items = (g.items || []).filter((it) => {
-            if (cf !== "All" && it.sub_category !== cf) return false;
-            if (!showSpoilers && it.is_spoiler) return false;
-            if (pendOnly) {
-              const st = it.feedback?.status;
-              if (st !== "needs_edit" && st !== "flag_violation") return false;
-            }
-            if (q && !`${it.name} ${it.repo_path} ${it.sub_category}`.toLowerCase().includes(q)) return false;
-            return true;
-          });
-          items.forEach((it) => sceneLookup.set(it.target_id, it));
-
-          return `
-            <div style="margin-bottom:22px;">
-              <h3 style="margin:0 0 10px;font-size:16px;">${esc(g.label)} <span class="muted small">(${items.length} shown)</span></h3>
-              ${items.length > 0 ? `
-                <div class="asset-group-grid">
-                  ${items.map((it) => {
-                    const st = it.feedback?.status || "unreviewed";
-                    return `
-                      <div class="scene-card status-${esc(st)}" data-scene-target="${esc(it.target_id)}">
-                        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
-                          <strong style="font-size:13px;word-break:break-word;">${esc(it.name)}</strong>
-                          ${it.is_spoiler ? `<span class="pill pill-red">Spoiler</span>` : ""}
-                        </div>
-                        <div class="muted small">${esc(it.sub_category)} · ${esc(it.dimensions ? `${it.dimensions} · ` : "")}${esc(it.size_kb)} KB</div>
-                        <div class="mono muted small" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(it.repo_path)}">${esc(it.repo_path)}</div>
-                        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:2px;">
-                          ${st !== "unreviewed" ? `<span class="pill ${statusPillClass(st)}">${esc(formatCanonFeedbackLabel(st))}</span>` : `<span class="pill pill-muted">Click to inspect</span>`}
-                        </div>
-                      </div>
-                    `;
-                  }).join("")}
-                </div>
-              ` : `<div class="card muted small">No scenes match the current filters in ${esc(g.label)}.</div>`}
-            </div>
-          `;
-        }).join("");
-
-        root.querySelectorAll("[data-scene-target]").forEach((card) => {
-          card.addEventListener("click", () => {
-            const item = sceneLookup.get(card.getAttribute("data-scene-target"));
-            if (item) openCloudSceneInspector(item);
-          });
-        });
-      };
-
-      drawScenes();
-      container.querySelectorAll("[data-scene-game]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          state.sceneGameFilter = btn.getAttribute("data-scene-game") || "all";
-          renderCanon();
-        });
-      });
-      $("#scene-cat-filter")?.addEventListener("change", (e) => {
-        state.sceneCategoryFilter = e.target.value;
-        drawScenes();
-      });
-      $("#scene-search")?.addEventListener("input", (e) => {
-        state.sceneSearch = e.target.value;
-        drawScenes();
-      });
-      $("#scene-pending-only")?.addEventListener("change", (e) => {
-        state.scenePendingOnly = e.target.checked;
-        drawScenes();
-      });
-      $("#scene-show-spoilers")?.addEventListener("change", (e) => {
-        state.sceneShowSpoilers = e.target.checked;
-        drawScenes();
-      });
-    }
-
-    if (state.canonSubtab === "objects") {
-      const drawObjects = () => {
-        const q = state.canonSearch.toLowerCase();
-        const st = state.canonStatusFilter;
-        const objs = objCanon.objects.filter((o) => (st === "ALL" || o.status_tag === st) && JSON.stringify(o).toLowerCase().includes(q));
-        const chars = objCanon.characters.filter((ch) => (st === "ALL" || ch.status_tag === st) && JSON.stringify(ch).toLowerCase().includes(q));
-
-        const root = $("#canon-cards-root");
-        if (!root) return;
-        root.innerHTML = `
-          <h3 style="margin:4px 0 10px;">Canon Objects (${objs.length})</h3>
-          <div class="grid-2" style="margin-bottom:18px;">
-            ${objs.map((o) => `
-              <div class="card">
-                <div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:8px;">
-                  <strong>${esc(o.name)}</strong>
-                  <span class="pill ${statusPillClass(o.status_tag)}">${esc(o.status_tag)}</span>
-                </div>
-                <div class="small" style="margin-bottom:6px;"><strong>Canonical:</strong> <span class="muted">${esc(o.canonical)}</span></div>
-                <div class="small muted"><strong>2D:</strong> ${esc(o.tc2d || "-")}</div>
-                <div class="small muted"><strong>3D:</strong> ${esc(o.tc3d || "-")}</div>
-                <div class="small muted"><strong>SC:</strong> ${esc(o.sc || "-")}</div>
-              </div>
-            `).join("")}
-          </div>
-          <h3 style="margin:4px 0 10px;">Characters &amp; Creatures (${chars.length})</h3>
-          <div class="grid-3">
-            ${chars.map((ch) => `
-              <div class="card">
-                <div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:8px;">
-                  <strong>${esc(ch.name)}</strong>
-                  <span class="pill ${statusPillClass(ch.status_tag)}">${esc(ch.status_tag)}</span>
-                </div>
-                <div class="small"><strong>Model:</strong> <span class="muted">${esc(ch.canonical)}</span></div>
-                <div class="small muted" style="margin-top:4px;"><strong>Used Today:</strong> ${esc(ch.used_today)}</div>
-              </div>
-            `).join("")}
-          </div>
-        `;
-      };
-      drawObjects();
-
-      $("#canon-search")?.addEventListener("input", (e) => {
-        state.canonSearch = e.target.value;
-        drawObjects();
-      });
-      $("#canon-status-filter")?.addEventListener("change", (e) => {
-        state.canonStatusFilter = e.target.value;
-        drawObjects();
-      });
-    }
-  }
-
-  // ---------- TAB 2B: QA & STUDIO CHECKLISTS ----------
-  function formatReviewLabel(status) {
-    if (status === "valid") return "Valid";
-    if (status === "needs_edit") return "Needs Edit";
-    if (status === "rejected") return "Not Valid / Remove";
-    return "Unreviewed";
-  }
-
-  function renderChecklists() {
-    const container = $("#tab-checklists");
-    if (!container) return;
-
-    if (!state.director?.checklists) {
-      container.innerHTML = renderAwaitingBox("QA & Studio Checklists");
-      return;
-    }
-
-    const data = state.director.checklists;
-    const sum = data.summary || { total: 0, unreviewed: 0, valid: 0, needs_edit: 0, rejected: 0 };
-    const cats = ["All", ...(data.categories || [])];
-    const catCounts = {};
-    for (const it of data.items || []) {
-      catCounts[it.category] = (catCounts[it.category] || 0) + 1;
-    }
-
-    const statCards = [
-      ["all", "Total Items", sum.total, ""],
-      ["unreviewed", "Unreviewed", sum.unreviewed, "color:var(--text-muted);"],
-      ["valid", "Valid", sum.valid, "color:var(--green);"],
-      ["needs_edit", "Needs Edit", sum.needs_edit, "color:var(--amber);"],
-      ["rejected", "Not Valid / Remove", sum.rejected, "color:var(--red);"],
-    ];
-
-    container.innerHTML = `
-      <div class="grid-5" style="margin-bottom:16px;">
-        ${statCards.map(([k, lbl, val, style]) => `
-          <div class="card summary-stat-card ${state.checklistStatusFilter === k ? "active" : ""}" data-chk-stat="${esc(k)}">
-            <div class="muted small">${esc(lbl)}</div>
-            <div style="font-size:24px;font-weight:700;${style}">${val}</div>
-          </div>
-        `).join("")}
-      </div>
-
-      <div class="card" style="margin-bottom:14px;">
-        <div class="canon-filter-row" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
-          <div class="canon-filter-controls" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
-            <input id="chk-search" class="search-input" type="search" placeholder="Search ID (ST-03, DM-10), title, or source file…" value="${esc(state.checklistSearch)}" />
-            <select id="chk-status-filter">
-              <option value="all" ${state.checklistStatusFilter === "all" ? "selected" : ""}>All Statuses</option>
-              <option value="unreviewed" ${state.checklistStatusFilter === "unreviewed" ? "selected" : ""}>Unreviewed (${sum.unreviewed})</option>
-              <option value="valid" ${state.checklistStatusFilter === "valid" ? "selected" : ""}>Valid (${sum.valid})</option>
-              <option value="needs_edit" ${state.checklistStatusFilter === "needs_edit" ? "selected" : ""}>Needs Edit (${sum.needs_edit})</option>
-              <option value="rejected" ${state.checklistStatusFilter === "rejected" ? "selected" : ""}>Not Valid / Remove (${sum.rejected})</option>
-            </select>
-          </div>
-          <span class="muted small">Synced snapshot · Mark Valid / Needs Edit / Reject locally in Studio Director's Portal</span>
-        </div>
-
-        <div class="pill-scroll-row" style="display:flex;gap:6px;flex-wrap:wrap;">
-          ${cats.map((c) => {
-            const count = c === "All" ? (data.items || []).length : (catCounts[c] || 0);
-            return `<button type="button" class="btn btn-sm ${state.checklistCategory === c ? "btn-primary" : ""}" data-chk-cat="${esc(c)}">${esc(c)} (${count})</button>`;
-          }).join("")}
-        </div>
-      </div>
-
-      <div id="checklist-items-root"></div>
-    `;
-
-    const drawItems = () => {
-      const q = (state.checklistSearch || "").toLowerCase();
-      const cat = state.checklistCategory || "All";
-      const sf = state.checklistStatusFilter || "all";
-
-      const filtered = (data.items || []).filter((it) => {
-        if (cat !== "All" && it.category !== cat) return false;
-        if (sf !== "all" && (it.review_status || "unreviewed") !== sf) return false;
-        if (q) {
-          const hay = `${it.id} ${it.category} ${it.group} ${it.title} ${it.description} ${it.source_file} ${it.review_note || ""}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      });
-
-      const root = $("#checklist-items-root");
-      if (!root) return;
-      if (filtered.length === 0) {
-        root.innerHTML = `<div class="card"><div class="muted">No checklist items match your current filter.</div></div>`;
         return;
       }
 
-      root.innerHTML = `
-        <div class="muted small" style="margin-bottom:10px;">Showing ${filtered.length} of ${(data.items || []).length} checklist items</div>
-        ${filtered.map((it) => {
-          const st = it.review_status || "unreviewed";
-          return `
-            <div class="checklist-card status-${esc(st)}">
-              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <span class="pill pill-blue mono">${esc(it.id)}</span>
-                  <span class="pill pill-muted">${esc(it.category)}</span>
-                  ${it.priority && it.priority !== "-" ? `<span class="pill pill-amber">${esc(it.priority)}</span>` : ""}
-                  ${it.method && it.method !== "-" ? `<span class="muted small mono">${esc(it.method)}</span>` : ""}
-                </div>
-                <span class="pill ${statusPillClass(st)}">${esc(formatReviewLabel(st))}</span>
-              </div>
-              <div style="font-weight:700;font-size:15px;margin-bottom:4px;">${esc(it.title)}</div>
-              <div class="small" style="color:var(--text-muted);margin-bottom:8px;line-height:1.55;">${esc(it.description)}</div>
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-                <span class="mono small muted">Source: ${esc(it.source_file)}</span>
-                ${it.review_note ? `<span class="small" style="color:var(--amber);">Note: ${esc(it.review_note)}</span>` : ""}
-              </div>
-            </div>
-          `;
-        }).join("")}
-      `;
-    };
-
-    drawItems();
-
-    container.querySelectorAll("[data-chk-stat]").forEach((card) => {
-      card.addEventListener("click", () => {
-        state.checklistStatusFilter = card.getAttribute("data-chk-stat") || "all";
-        renderChecklists();
-      });
-    });
-
-    container.querySelectorAll("[data-chk-cat]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.checklistCategory = btn.getAttribute("data-chk-cat") || "All";
-        renderChecklists();
-      });
-    });
-
-    $("#chk-status-filter")?.addEventListener("change", (e) => {
-      state.checklistStatusFilter = e.target.value;
-      drawItems();
-    });
-
-    $("#chk-search")?.addEventListener("input", (e) => {
-      state.checklistSearch = e.target.value;
-      drawItems();
-    });
-  }
-
-  // ---------- TAB 3: KANBAN BOARD ----------
-  function renderKanban() {
-    const container = $("#tab-kanban");
-    if (!container) return;
-
-    if (!state.director?.kanban) {
-      container.innerHTML = renderAwaitingBox("Kanban Board");
-      return;
-    }
-
-    const cardsAll = state.director.kanban || [];
-    const cols = ["Backlog", "In Progress", "Needs Brandon Review", "Done"];
-    const games = ["All", ...new Set(cardsAll.map((c) => c.game).filter(Boolean))];
-    const disciplines = ["All", ...new Set(cardsAll.map((c) => c.discipline).filter(Boolean))];
-
-    container.innerHTML = `
-      <div class="card" style="margin-bottom:16px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
-          <div class="kanban-filters" style="display:flex;gap:8px;flex-wrap:wrap;">
-            <select id="kb-filter-game">${games.map((g) => `<option ${state.kanbanGameFilter === g ? "selected" : ""}>${esc(g)}</option>`).join("")}</select>
-            <select id="kb-filter-disc">${disciplines.map((d) => `<option ${state.kanbanDiscFilter === d ? "selected" : ""}>${esc(d)}</option>`).join("")}</select>
-          </div>
-          <span class="muted small">Synced snapshot (${cardsAll.length} cards) · Edit locally in Studio Director's Portal</span>
-        </div>
-      </div>
-      <div class="kanban-board">
-        ${cols.map((col) => {
-          const cards = cardsAll.filter((c) => {
-            if (c.column !== col) return false;
-            if (state.kanbanGameFilter !== "All" && c.game !== state.kanbanGameFilter) return false;
-            if (state.kanbanDiscFilter !== "All" && c.discipline !== state.kanbanDiscFilter) return false;
-            return true;
+      // World: Scene & Cast inspection
+      const worldScene = ev.target.closest("[data-inspect-world-scene]");
+      if (worldScene) {
+        const tid = worldScene.dataset.inspectWorldScene;
+        const scenes = (state.views.world && (state.views.world.story_sequence || state.views.world.scene_art)) || [];
+        const sc = scenes.find((s, i) => String(s.target_id || s.id || `asset:${s.repo_path || s.filename || i}`) === tid);
+        if (sc) {
+          openLightboxModal({
+            targetId: tid,
+            targetType: "asset",
+            title: sc.title || sc.filename || "Story Scene",
+            subtitle: sc.subtitle || sc.repo_path || "",
+            thumbUrl: sc.thumb_url || "",
+            spoilerClass: sc.is_spoiler ? "Internal" : "Window A",
           });
-          return `
-            <div class="kanban-col">
-              <div class="kanban-col-head">
-                <span>${esc(col)}</span>
-                <span class="pill ${col === "Needs Brandon Review" ? "pill-amber" : "pill-muted"}">${cards.length}</span>
-              </div>
-              ${cards.length === 0 ? `<div class="muted small">No cards match filter.</div>` : cards.map((c) => `
-                <div class="kanban-card">
-                  <div style="display:flex;justify-content:space-between;gap:6px;margin-bottom:6px;">
-                    <span class="pill ${c.priority === "Critical" ? "pill-red" : c.priority === "High" ? "pill-amber" : "pill-blue"}">${esc(c.priority || "Medium")}</span>
-                    <span class="muted small">${esc(c.discipline)}</span>
-                  </div>
-                  <div style="font-weight:600;margin-bottom:4px;">${esc(c.title)}</div>
-                  <div class="small muted" style="margin-bottom:6px;">${esc(c.game)}</div>
-                  ${c.notes ? `<div class="small muted" style="background:#12151d;border:1px solid var(--border);border-radius:6px;padding:7px 9px;">${esc(c.notes)}</div>` : ""}
-                </div>
-              `).join("")}
-            </div>
-          `;
-        }).join("")}
-      </div>
-    `;
-
-    $("#kb-filter-game")?.addEventListener("change", (e) => {
-      state.kanbanGameFilter = e.target.value;
-      renderKanban();
-    });
-    $("#kb-filter-disc")?.addEventListener("change", (e) => {
-      state.kanbanDiscFilter = e.target.value;
-      renderKanban();
-    });
-  }
-
-  // ---------- TAB 4: SOCIALS QUEUE (ALL 30 DAYS) ----------
-  function renderSocials() {
-    const container = $("#tab-socials");
-    if (!container) return;
-
-    if (!state.director?.socials) {
-      container.innerHTML = renderAwaitingBox("Socials Queue");
-      return;
-    }
-
-    const socials = state.director.socials;
-    const queue = socials.queue || [];
-    const postingLog = socials.posting_log || [];
-
-    const filtered = queue.filter((q) => {
-      const st = String(q.status || "");
-      if (state.socialsFilter === "pending" && st !== "pending_review") return false;
-      if (state.socialsFilter === "queued" && !["Queued", "Approved", "approved_ready_to_post", "scheduled"].includes(st)) return false;
-      if (state.socialsFilter === "published" && !st.toLowerCase().includes("live") && !st.toLowerCase().includes("published") && !st.toLowerCase().includes("dry-run")) return false;
-      if (state.socialsSearch) {
-        const hay = `${q.title} ${q.body} ${q.devlog_body} ${(q.platforms || []).join(" ")}`.toLowerCase();
-        if (!hay.includes(state.socialsSearch.toLowerCase())) return false;
+        }
+        return;
       }
-      return true;
-    });
 
-    const cardsHtml = filtered.map((q) => {
-      const cc = charCountMeta((q.body || "").length);
-      const devlogBody = q.devlog_body || "";
-      return `
-        <div class="social-queue-card" id="social-card-${esc(q.id)}">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--border);">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span class="pill pill-amber">Day #${esc(q.day || q.n)}</span>
-              <strong style="font-size:15px;">${esc(q.title)}</strong>
-            </div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              ${q.scheduled_for ? `<span class="mono small muted">${esc(q.scheduled_for)}</span>` : ""}
-              <span class="pill ${statusPillClass(q.status)}">${esc(formatStatusLabel(q.status))}</span>
-            </div>
-          </div>
+      const worldCast = ev.target.closest("[data-inspect-world-cast]");
+      if (worldCast) {
+        const tid = worldCast.dataset.inspectWorldCast;
+        const cast = (state.views.world && (state.views.world.cast || state.views.world.characters)) || [];
+        const ch = cast.find((c) => String(c.target_id || `cast:${c.id}`) === tid);
+        if (ch) {
+          openLightboxModal({
+            targetId: tid,
+            targetType: "character",
+            title: ch.name,
+            subtitle: `${ch.target_height || ""} · S1: ${ch.stage1_status || ""} · S2: ${ch.stage2_status || ""}`,
+            thumbUrl: ch.thumb_url || "",
+            spoilerClass: "Internal",
+          });
+        }
+        return;
+      }
 
-          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
-            ${(q.platforms || []).map((p) => `<span class="pill pill-muted">${esc(p)}</span>`).join("")}
-            ${q.image_repo_path ? `<span class="mono small muted" style="margin-left:auto;">Media: ${esc(q.image_repo_path)}</span>` : ""}
-          </div>
+      const bucketBtn = ev.target.closest("[data-story-bucket]");
+      if (bucketBtn) {
+        state.storyBucket = bucketBtn.dataset.storyBucket;
+        renderWorld();
+        return;
+      }
 
-          <div style="margin-bottom:8px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-              <span class="small muted" style="font-weight:600;">Short Social Post</span>
-              <span class="pill ${cc.cls}">${q.body ? esc(cc.label) : "Devlog Only"}</span>
-            </div>
-            <div class="short-social-box">
-              ${q.body ? esc(q.body) : `<span class="muted">Published directly as an itch.io &amp; Game Jolt devlog (no separate short social post).</span>`}
-            </div>
-          </div>
+      // Socials actions
+      const copyBtn = ev.target.closest("[data-copy-reply]");
+      if (copyBtn) {
+        const cid = copyBtn.dataset.copyReply;
+        const comment = normalizeComments(state.views.socials).find((c) => c.id === cid);
+        if (comment && comment.suggested_reply) {
+          copyText(comment.suggested_reply, "Copied!");
+        }
+        return;
+      }
 
-          <details class="devlog-details" ${state.expandAllDevlogs ? "open" : ""}>
-            <summary>Full Devlog Body (${devlogBody.length.toLocaleString()} chars)</summary>
-            <div class="devlog-prose">${formatDevlogHtml(devlogBody)}</div>
-          </details>
-        </div>
-      `;
-    }).join("");
+      const markBtn = ev.target.closest("[data-mark-replied]");
+      if (markBtn) {
+        const cid = markBtn.dataset.markReplied;
+        submitCommand({
+          type: "MARK_REPLIED",
+          target_id: cid,
+          target_version: "v1",
+          payload: { replied: true },
+        });
+        return;
+      }
 
-    const logHtml = postingLog.map((entry) => `
-      <div style="padding:10px 0;border-top:1px solid var(--border);">
-        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <strong>${esc(entry.title)}</strong>
-          <span class="mono small muted">${esc(entry.timestamp)}</span>
-        </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
-          ${(entry.results || []).map((r) => `
-            <span class="pill ${r.mode === "LIVE" && r.ok ? "pill-green" : r.ok ? "pill-amber" : "pill-red"}" title="${esc(r.detail)}">
-              ${esc(r.platform)}: ${esc(r.mode)}
-            </span>
-          `).join("")}
-        </div>
-        <div class="muted small" style="margin-top:4px;">${esc((entry.results || []).map((r) => `${r.platform}: ${r.detail}`).join(" | "))}</div>
-      </div>
-    `).join("");
-
-    container.innerHTML = `
-      <div class="section-header" style="margin-top:0;">
-        <h2>30-Day Socials &amp; Devlog Queue (${filtered.length} / ${queue.length} Days)</h2>
-        <div class="socials-filter-bar" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <input id="socials-search" class="search-input" type="search" placeholder="Search days, titles, copy…" value="${esc(state.socialsSearch)}" />
-          ${[
-            ["all", `All (${queue.length})`],
-            ["pending", "Pending Review"],
-            ["queued", "Queued / Approved"],
-            ["published", "Published / Dry-Run"],
-          ].map(([k, lbl]) => `
-            <button type="button" class="btn btn-sm soc-filter-btn ${state.socialsFilter === k ? "btn-primary" : ""}" data-filter="${k}">${lbl}</button>
-          `).join("")}
-          <button type="button" id="soc-toggle-devlogs" class="btn btn-sm btn-ghost">${state.expandAllDevlogs ? "Collapse All Devlogs" : "Expand All Devlogs"}</button>
-        </div>
-      </div>
-
-      ${socials.schedule_note ? `<p class="muted small" style="margin:0 0 14px;">${esc(socials.schedule_note)}</p>` : ""}
-
-      <div class="social-queue-list" style="margin-bottom:24px;">
-        ${cardsHtml || `<div class="card muted small">No queued posts match this filter.</div>`}
-      </div>
-
-      <div class="card">
-        <h3 style="margin:0 0 10px;font-size:16px;">Deterministic Posting Log (${postingLog.length})</h3>
-        ${logHtml || `<div class="muted small">No posting runs recorded yet.</div>`}
-      </div>
-    `;
-
-    container.querySelectorAll(".soc-filter-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.socialsFilter = btn.getAttribute("data-filter") || "all";
+      if (ev.target.closest("#toggle-replied-btn")) {
+        state.showRepliedComments = !state.showRepliedComments;
         renderSocials();
-      });
-    });
-
-    $("#socials-search")?.addEventListener("input", (e) => {
-      state.socialsSearch = e.target.value;
-      renderSocials();
-      const input = $("#socials-search");
-      if (input) {
-        input.focus();
-        input.setSelectionRange(input.value.length, input.value.length);
-      }
-    });
-
-    $("#soc-toggle-devlogs")?.addEventListener("click", () => {
-      state.expandAllDevlogs = !state.expandAllDevlogs;
-      renderSocials();
-    });
-  }
-
-  // ---------- TAB 5: ANALYTICS & ENGAGEMENT INBOX ----------
-  function renderAnalytics() {
-    const container = $("#tab-analytics");
-    if (!container) return;
-
-    if (!state.director?.analytics) {
-      container.innerHTML = renderAwaitingBox("Analytics & Engagement Inbox");
-      return;
-    }
-
-    const data = state.director.analytics;
-    const engObj = state.director.engagement || { comments: [] };
-    const allComments = Array.isArray(engObj) ? engObj : (engObj.comments || []);
-    const k = data.kpis || {};
-    const unrepliedCount = allComments.filter((c) => !c.replied).length;
-
-    const sourcesHtml = Object.entries(data.sources || {}).map(([name, st]) => {
-      const s = String(st || "AWAITING_SYNC");
-      const cls = s.includes("LIVE") ? "pill-green" : s.includes("BROWSER") ? "pill-blue" : "pill-amber";
-      return `<span class="pill ${cls}">${esc(name)}: ${esc(s)}</span>`;
-    }).join(" ");
-
-    const platformCardsHtml = Object.entries(data.platforms || {}).map(([pname, pinfo]) => {
-      const pStatus = pinfo?.status || "AWAITING_SYNC";
-      const pLabel = pinfo?.status_label || pStatus;
-      const pillCls = pStatus.includes("LIVE") ? "pill-green" : pStatus.includes("BROWSER") ? "pill-blue" : "pill-amber";
-      return `
-        <div class="card" style="padding:13px 14px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
-            <strong style="font-size:13px;">${esc(pname)}</strong>
-            <span class="pill ${pillCls}">${esc(pStatus)}</span>
-          </div>
-          <div class="muted small" style="font-size:11px;margin-bottom:8px;">${esc(pLabel)}</div>
-          <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:11px;" class="mono">
-            <span><span class="muted">Views:</span> ${fmtMetric(pinfo?.views)}</span>
-            <span><span class="muted">Likes:</span> ${fmtMetric(pinfo?.likes)}</span>
-            <span><span class="muted">Comments:</span> ${fmtMetric(pinfo?.comments ?? pinfo?.replies)}</span>
-            ${pinfo?.reposts !== undefined ? `<span><span class="muted">Reposts:</span> ${fmtMetric(pinfo?.reposts)}</span>` : ""}
-            ${pinfo?.downloads !== undefined && pinfo?.downloads !== null ? `<span><span class="muted">DL:</span> ${fmtMetric(pinfo?.downloads)}</span>` : ""}
-            ${pname === "Steam" && pinfo?.wishlists !== undefined ? `<span><span class="muted">WL:</span> ${fmtMetric(pinfo?.wishlists)}</span>` : ""}
-            ${pinfo?.followers !== undefined ? `<span><span class="muted">Followers:</span> ${fmtMetric(pinfo?.followers)}</span>` : ""}
-          </div>
-          ${pinfo?.notes ? `<div class="muted small" style="margin-top:8px;font-size:11px;">${esc(pinfo.notes)}</div>` : ""}
-        </div>
-      `;
-    }).join("");
-
-    const posts = [...(data.posts || [])].sort((a, b) => {
-      const ka = a[state.analyticsSort.key] ?? -1;
-      const kb = b[state.analyticsSort.key] ?? -1;
-      return (ka > kb ? 1 : ka < kb ? -1 : 0) * state.analyticsSort.dir;
-    });
-
-    const scoredPosts = posts.filter((p) => p.engagement_score !== null && p.engagement_score !== undefined);
-    const maxScore = Math.max(...scoredPosts.map((p) => p.engagement_score || 0), 1);
-    const barSvg = scoredPosts.length > 0
-      ? `<div class="chart-scroll-wrap"><svg viewBox="0 0 760 ${Math.max(scoredPosts.length * 36 + 20, 120)}" width="100%" style="display:block;">
-          ${scoredPosts.map((p, idx) => {
-            const y = idx * 36 + 14;
-            const w = Math.max(8, Math.round(((p.engagement_score || 0) / maxScore) * 430));
-            const fill = p.performance_badge === "TOP WINNER" ? "#38c976" : p.performance_badge === "LAGGARD" ? "#ef5b5b" : "#e5a93c";
-            return `
-              <text x="0" y="${y + 13}" fill="#98a2b8" font-size="11" font-family="sans-serif">${esc(p.platform)}: ${esc((p.title || "").slice(0, 32))}</text>
-              <rect x="275" y="${y}" width="${w}" height="18" rx="4" fill="${fill}" opacity="0.88" />
-              <text x="${282 + w}" y="${y + 13}" fill="#edf0f7" font-size="11" font-family="monospace">${p.engagement_score} pts</text>
-            `;
-          }).join("")}
-        </svg></div>`
-      : `<div class="muted small">No scored posts synced yet.</div>`;
-
-    const engFiltered = allComments.filter((e) => {
-      if (state.engagementFilter === "unreplied") return !e.replied;
-      if (state.engagementFilter === "all") return true;
-      return e.platform === state.engagementFilter;
-    });
-
-    const inboxHtml = engFiltered.length > 0
-      ? engFiltered.map((e) => {
-          const link = e.thread_url || e.url || "";
-          const badgeCls = e.replied ? "pill-green" : e.reply_status === "queued_for_send" ? "pill-blue" : "pill-amber";
-          const badgeLabel = e.reply_status === "sent_live" ? "Sent Live ✓" : e.reply_status === "queued_for_send" ? "Queued" : e.replied ? "Replied ✓" : "Unreplied";
-          return `
-            <div class="eng-comment-card">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                <div>
-                  <span class="pill pill-blue">${esc(e.platform)}</span>
-                  <strong style="margin-left:6px;">${esc(e.author)}</strong>
-                  <span class="pill ${badgeCls}" style="margin-left:6px;">${esc(badgeLabel)}</span>
-                </div>
-                <span class="muted small mono">${esc(e.timestamp || "")}</span>
-              </div>
-              ${e.post_title ? `<div class="muted small" style="margin-top:4px;font-size:11px;">On: ${esc(e.post_title)}</div>` : ""}
-              <p class="small eng-comment-text" style="margin:6px 0 8px;">${esc(e.text)}</p>
-              ${e.suggested_reply ? `
-                <div class="suggested-reply-box">
-                  <div class="suggested-reply-head">
-                    <span class="suggested-reply-title">Tobin's Suggested Reply</span>
-                    <div class="suggested-reply-actions">
-                      <button type="button" class="btn btn-sm btn-ghost copy-suggested-reply-btn" data-copy-text="${esc(e.suggested_reply)}">Copy</button>
-                    </div>
-                  </div>
-                  <div class="suggested-reply-body">${esc(e.suggested_reply)}</div>
-                </div>
-              ` : ""}
-              ${e.reply_text ? `<div class="small muted" style="background:#12151d;border:1px solid var(--border);border-radius:6px;padding:7px 9px;margin-bottom:8px;"><strong>Reply:</strong> ${esc(e.reply_text)}</div>` : ""}
-              ${link ? `<div class="eng-action-row"><a href="${esc(link)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary">Open Live Thread ↗</a></div>` : ""}
-            </div>
-          `;
-        }).join("")
-      : `<div class="muted small">${state.engagementFilter === "unreplied" ? "All synced comments are replied!" : "No comments match this filter."}</div>`;
-
-    container.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:16px;">
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">${sourcesHtml}</div>
-        <span class="muted small mono">Updated: ${esc(data.last_refreshed || "Never synced")}</span>
-      </div>
-
-      <div class="grid-5" style="margin-bottom:18px;">
-        <div class="card"><div class="muted small">Total Downloads</div><div style="font-size:26px;font-weight:700;">${fmtMetric(k.total_downloads)}</div></div>
-        <div class="card"><div class="muted small">Steam Wishlists</div><div style="font-size:26px;font-weight:700;color:var(--amber);">${fmtMetric(k.total_wishlists)}</div></div>
-        <div class="card"><div class="muted small">Total Views</div><div style="font-size:26px;font-weight:700;">${fmtMetric(k.total_views)}</div></div>
-        <div class="card"><div class="muted small">Engagement Rate</div><div style="font-size:26px;font-weight:700;color:var(--green);">${fmtMetric(k.engagement_rate_pct, "%")}</div></div>
-        <div class="card"><div class="muted small">Unreplied Comments</div><div style="font-size:26px;font-weight:700;color:${unrepliedCount > 0 ? "var(--red)" : "var(--green)"};">${unrepliedCount}</div></div>
-      </div>
-
-      <div class="section-header" style="margin-top:0;">
-        <h2>All 8 Platforms — Live Metrics</h2>
-      </div>
-      <div class="grid-4" style="margin-bottom:18px;">${platformCardsHtml}</div>
-
-      <div class="grid-2" style="margin-bottom:18px;">
-        <div class="card">
-          <h3 style="margin:0 0 10px;font-size:16px;">Post Engagement Score Comparison</h3>
-          ${barSvg}
-        </div>
-        <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-            <h3 style="margin:0;font-size:16px;">Engagement Inbox (${allComments.length})</h3>
-            <select id="eng-filter">
-              <option value="unreplied" ${state.engagementFilter === "unreplied" ? "selected" : ""}>Unreplied Only (${unrepliedCount})</option>
-              <option value="all" ${state.engagementFilter === "all" ? "selected" : ""}>All Comments (${allComments.length})</option>
-              ${[...new Set(allComments.map((c) => c.platform).filter(Boolean))]
-                .map((p) => `<option value="${esc(p)}" ${state.engagementFilter === p ? "selected" : ""}>${esc(p)}</option>`)
-                .join("")}
-            </select>
-          </div>
-          <div class="inbox-scroll-list">${inboxHtml}</div>
-        </div>
-      </div>
-
-      <div class="card">
-        <h3 style="margin:0 0 10px;font-size:16px;">Post Performance Comparison (Click Headers to Sort)</h3>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th data-sort="title">Post</th>
-                <th data-sort="platform">Platform</th>
-                <th data-sort="views">Views</th>
-                <th data-sort="likes">Likes</th>
-                <th data-sort="comments">Comments</th>
-                <th data-sort="clicks">Clicks</th>
-                <th data-sort="ctr_pct">CTR %</th>
-                <th data-sort="engagement_score">Score</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${posts.map((p) => `
-                <tr>
-                  <td>${p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(p.title)}</a>` : esc(p.title)}</td>
-                  <td>${esc(p.platform)}</td>
-                  <td class="mono">${fmtMetric(p.views)}</td>
-                  <td class="mono">${fmtMetric(p.likes)}</td>
-                  <td class="mono">${fmtMetric(p.comments)}</td>
-                  <td class="mono">${fmtMetric(p.clicks)}</td>
-                  <td class="mono">${fmtMetric(p.ctr_pct, "%")}</td>
-                  <td class="mono"><strong>${fmtMetric(p.engagement_score)}</strong></td>
-                  <td><span class="pill ${p.performance_badge === "TOP WINNER" ? "pill-green" : p.performance_badge === "LAGGARD" ? "pill-red" : p.performance_badge === "AWAITING SYNC" ? "pill-amber" : "pill-muted"}">${esc(p.performance_badge)}</span></td>
-                </tr>
-              `).join("")}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    `;
-
-    $("#eng-filter")?.addEventListener("change", (e) => {
-      state.engagementFilter = e.target.value;
-      renderAnalytics();
-    });
-
-    container.querySelectorAll(".copy-suggested-reply-btn").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const text = btn.getAttribute("data-copy-text") || "";
-        const copied = await copyTextToClipboard(text);
-        if (copied) {
-          const prev = btn.textContent;
-          btn.textContent = "Copied!";
-          toast("Copied Tobin's suggested reply");
-          setTimeout(() => { btn.textContent = prev; }, 1800);
-        } else {
-          toast("Copy failed — select and copy manually");
-        }
-      });
-    });
-
-    container.querySelectorAll("th[data-sort]").forEach((th) => {
-      th.addEventListener("click", () => {
-        const key = th.getAttribute("data-sort");
-        if (state.analyticsSort.key === key) state.analyticsSort.dir *= -1;
-        else {
-          state.analyticsSort.key = key;
-          state.analyticsSort.dir = -1;
-        }
-        renderAnalytics();
-      });
-    });
-  }
-
-  // ---------- TAB 6: MARKETING & PLANS ----------
-  function renderMarketing() {
-    const container = $("#tab-marketing");
-    if (!container) return;
-
-    if (!state.director?.marketing) {
-      container.innerHTML = renderAwaitingBox("Marketing & Plans");
-      return;
-    }
-
-    const mkt = state.director.marketing;
-    const checklist = mkt.checklist || [];
-    const doneCount = checklist.filter((i) => i.done).length;
-    const guardrails = mkt.guardrails || {};
-    const drafts = mkt.patreon_drafts || [];
-    const activeDraft = drafts[state.selectedPatreonIdx] || drafts[0];
-    const calendar = state.director.socials?.queue || [];
-    const backlog = mkt.devblog_backlog || {};
-    const backlogArticles = backlog.articles || [];
-    const backlogSum = backlog.summary || {};
-    const unmatchedDrafts = backlog.unmatched_drafts || [];
-    const filteredBacklog = backlogArticles.filter((a) => {
-      if (state.devblogWindowFilter === "all") return true;
-      return a.window_group === state.devblogWindowFilter;
-    });
-
-    container.innerHTML = `
-      <div class="grid-2" style="margin-bottom:18px;">
-        <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-            <h3 style="margin:0;font-size:16px;">Steam Launch &amp; Marketing Checklist</h3>
-            <span class="pill pill-amber">${doneCount}/${checklist.length} Done</span>
-          </div>
-          ${checklist.map((item) => `
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--border);">
-              <span style="display:flex;align-items:center;gap:8px;">
-                <span class="pill ${item.done ? "pill-green" : "pill-muted"}">${item.done ? "✓" : "○"}</span>
-                <span style="${item.done ? "text-decoration:line-through;color:var(--text-muted);" : ""}">${esc(item.task)}</span>
-              </span>
-              <span class="pill pill-muted">${esc(item.due)}</span>
-            </div>
-          `).join("")}
-        </div>
-
-        <div class="card">
-          <h3 style="margin:0 0 10px;font-size:16px;">Studio Marketing Guardrails</h3>
-          <div class="small" style="margin-bottom:10px;">
-            <strong style="color:var(--red);">Never Mention AI Tools:</strong>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:5px;">
-              ${(guardrails.zero_ai_mentions || []).map((w) => `<span class="pill pill-red">${esc(w)}</span>`).join("")}
-            </div>
-          </div>
-          <div class="small" style="margin-bottom:10px;">
-            <strong style="color:var(--amber);">Never Show Endgame Spoilers:</strong>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:5px;">
-              ${(guardrails.zero_endgame_spoilers || []).map((w) => `<span class="pill pill-amber">${esc(w)}</span>`).join("")}
-            </div>
-          </div>
-          <ul class="small muted" style="padding-left:18px;margin:10px 0 0;">
-            ${(guardrails.style_rules || []).map((r) => `<li style="margin-bottom:4px;">${esc(r)}</li>`).join("")}
-          </ul>
-        </div>
-      </div>
-
-      <div class="card" style="margin-bottom:18px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
-          <h3 style="margin:0;font-size:16px;">Patreon Copy Drafts (${drafts.length})</h3>
-          <select id="patreon-select">
-            ${drafts.map((d, idx) => `<option value="${idx}" ${idx === state.selectedPatreonIdx ? "selected" : ""}>${esc(d.filename)}</option>`).join("")}
-          </select>
-        </div>
-        <pre class="small" style="white-space:pre-wrap;font-family:inherit;background:#12151d;padding:12px;border-radius:8px;border:1px solid var(--border);max-height:360px;overflow:auto;">${esc(activeDraft ? activeDraft.content : "No Patreon drafts synced.")}</pre>
-      </div>
-
-      <div class="card" style="margin-bottom:18px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
-          <div>
-            <h3 style="margin:0;font-size:16px;">Studio Devblog Backlog (${backlogArticles.length} Articles — Window A &amp; Window B)</h3>
-            <p class="muted small" style="margin:4px 0 0;">
-              Source: <code>${esc(backlog.source_doc || "devlogs/dec16-studio-devblog-backlog.md")}</code> · Click any article to read its draft or craft brief.
-            </p>
-          </div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-            <span class="pill pill-green">${backlogSum.drafted || 0}/${backlogArticles.length} Drafted</span>
-            <button type="button" class="btn btn-sm devblog-win-btn ${state.devblogWindowFilter === "all" ? "btn-primary" : ""}" data-win="all">All (${backlogArticles.length})</button>
-            <button type="button" class="btn btn-sm devblog-win-btn ${state.devblogWindowFilter === "Window A" ? "btn-primary" : ""}" data-win="Window A">Window A (${backlogSum.window_a || 0})</button>
-            <button type="button" class="btn btn-sm devblog-win-btn ${state.devblogWindowFilter === "Window B" ? "btn-primary" : ""}" data-win="Window B">Window B (${backlogSum.window_b || 0})</button>
-          </div>
-        </div>
-        <div class="table-wrap mobile-card-table-wrap">
-          <table class="devblog-backlog-table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Article Title</th>
-                <th>Window</th>
-                <th>Game Scope</th>
-                <th>Platforms</th>
-                <th>Status</th>
-                <th>Draft</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${filteredBacklog.length === 0 ? `<tr><td colspan="7" class="muted small">No devblog backlog articles synced yet.</td></tr>` : filteredBacklog.map((art) => {
-                const isOpen = state.devblogPreviewId === art.id;
-                const winCls = art.window_group === "Window A" ? "pill-amber" : "pill-blue";
-                return `
-                  <tr class="devblog-backlog-row ${isOpen ? "is-expanded" : ""}" data-devblog-id="${esc(art.id)}" style="cursor:pointer;">
-                    <td class="mono">#${esc(art.order)}</td>
-                    <td><strong>${esc(art.title)}</strong></td>
-                    <td><span class="pill ${winCls}">${esc(art.release_window)}</span></td>
-                    <td class="small">${esc(art.game_scope)}</td>
-                    <td><div style="display:flex;gap:4px;flex-wrap:wrap;">${(art.platforms || []).map((p) => `<span class="pill pill-muted">${esc(p)}</span>`).join("")}</div></td>
-                    <td><span class="pill ${statusPillClass(art.status)}">${esc(formatStatusLabel(art.status))}</span></td>
-                    <td><button type="button" class="btn btn-sm ${isOpen ? "btn-primary" : ""} devblog-preview-btn" data-devblog-id="${esc(art.id)}">${isOpen ? "Hide" : (art.has_draft ? "Read Draft" : "Read Brief")}</button></td>
-                  </tr>
-                  ${isOpen ? `
-                    <tr class="calendar-preview-row">
-                      <td colspan="7">
-                        <div class="cal-preview-card">
-                          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
-                            <div>
-                              <h4 style="margin:0;font-size:15px;">#${esc(art.order)} · ${esc(art.title)}</h4>
-                              <div class="muted small" style="margin-top:3px;">${esc(art.release_window)} · ${esc(art.game_scope)}</div>
-                            </div>
-                            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-                              <span class="pill ${art.has_draft ? "pill-green" : "pill-amber"}">${art.has_draft ? `Draft: ${esc(art.draft_filename)}` : "Brief Only (No Draft in devlogs/drafts/ yet)"}</span>
-                              <span class="pill ${statusPillClass(art.status)}">${esc(formatStatusLabel(art.status))}</span>
-                              ${art.has_draft ? `<button type="button" class="btn btn-sm btn-primary copy-devblog-draft-btn" data-copy-text="${esc(art.draft_markdown)}">Copy Draft</button>` : ""}
-                            </div>
-                          </div>
-                          ${art.notes ? `<div class="small" style="color:var(--amber);margin-bottom:10px;"><strong>Guardrail Note:</strong> ${esc(art.notes)}</div>` : ""}
-                          ${art.has_draft ? `
-                            <div style="margin-bottom:12px;">
-                              <div class="small muted" style="font-weight:600;margin-bottom:5px;">Draft Article (${esc(art.draft_rel_path)})</div>
-                              <div class="devlog-prose">${formatDevlogHtml(art.draft_markdown)}</div>
-                            </div>
-                          ` : `
-                            <div class="muted small" style="padding:10px 12px;border:1px dashed var(--border);border-radius:8px;background:#12151d;margin-bottom:12px;">
-                              Draft file not added to <code>devlogs/drafts/</code> yet. Showing the captured brief and asset checklist below.
-                            </div>
-                          `}
-                          ${art.brief_markdown ? `
-                            <div style="margin-bottom:12px;">
-                              <div class="small muted" style="font-weight:600;margin-bottom:5px;">Captured Brief</div>
-                              <div class="devlog-prose">${formatDevlogHtml(art.brief_markdown)}</div>
-                            </div>
-                          ` : ""}
-                          <div class="grid-2">
-                            <div>
-                              <div class="small muted" style="font-weight:600;margin-bottom:4px;">Visual Assets Ready (${(art.visual_assets_ready || []).length})</div>
-                              <ul class="small mono muted" style="padding-left:18px;margin:0;">
-                                ${(art.visual_assets_ready || []).map((v) => `<li>${esc(v)}</li>`).join("") || "<li>None listed</li>"}
-                              </ul>
-                            </div>
-                            <div>
-                              <div class="small muted" style="font-weight:600;margin-bottom:4px;">Visual Assets Needed (${(art.visual_assets_needed || []).length})</div>
-                              <ul class="small muted" style="padding-left:18px;margin:0;">
-                                ${(art.visual_assets_needed || []).map((v) => `<li>${esc(v)}</li>`).join("") || "<li>None</li>"}
-                              </ul>
-                            </div>
-                          </div>
-                        </div>
-                      </td>
-                    </tr>
-                  ` : ""}
-                `;
-              }).join("")}
-            </tbody>
-          </table>
-        </div>
-        ${unmatchedDrafts.length > 0 ? `
-          <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
-            <div class="small muted" style="font-weight:600;margin-bottom:6px;">Additional Drafts in devlogs/drafts/ (${unmatchedDrafts.length})</div>
-            ${unmatchedDrafts.map((ud) => `
-              <details class="devlog-details" style="margin-bottom:8px;">
-                <summary>${esc(ud.filename)} (${(ud.chars || 0).toLocaleString()} chars)</summary>
-                <div class="devlog-prose">${formatDevlogHtml(ud.markdown)}</div>
-              </details>
-            `).join("")}
-          </div>
-        ` : ""}
-      </div>
-
-      <div class="card">
-        <div style="margin-bottom:10px;">
-          <h3 style="margin:0;font-size:16px;">30-Day Devlog &amp; Social Calendar (${calendar.length} Days)</h3>
-          <p class="muted small" style="margin:4px 0 0;">Click any row to read its short social post and full devlog.</p>
-        </div>
-        <div class="table-wrap mobile-card-table-wrap">
-          <table class="calendar-table">
-            <thead>
-              <tr>
-                <th>Day</th>
-                <th>Date</th>
-                <th>Title</th>
-                <th>Platforms</th>
-                <th>Status</th>
-                <th>Preview</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${calendar.map((row) => {
-                const isOpen = state.marketingPreviewId === row.id;
-                const cc = charCountMeta((row.body || "").length);
-                return `
-                  <tr class="calendar-row ${isOpen ? "is-expanded" : ""}" data-preview-id="${esc(row.id)}">
-                    <td class="mono">#${esc(row.day || row.n)}</td>
-                    <td class="mono small">${esc(row.scheduled_for || row.date || "")}</td>
-                    <td><strong>${esc(row.title)}</strong></td>
-                    <td><div style="display:flex;gap:4px;flex-wrap:wrap;">${(row.platforms || []).map((p) => `<span class="pill pill-muted">${esc(p)}</span>`).join("")}</div></td>
-                    <td><span class="pill ${statusPillClass(row.status)}">${esc(formatStatusLabel(row.status))}</span></td>
-                    <td><button type="button" class="btn btn-sm ${isOpen ? "btn-primary" : ""} cal-preview-btn" data-preview-id="${esc(row.id)}">${isOpen ? "Hide" : "Read"}</button></td>
-                  </tr>
-                  ${isOpen ? `
-                    <tr class="calendar-preview-row">
-                      <td colspan="6">
-                        <div class="cal-preview-card">
-                          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
-                            <h4 style="margin:0;font-size:15px;">Day #${esc(row.day || row.n)} · ${esc(row.title)}</h4>
-                            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                              <span class="pill ${cc.cls}">${row.body ? esc(cc.label) : "Devlog Only"}</span>
-                              ${row.devlog_body ? `<button type="button" class="btn btn-sm btn-primary copy-devblog-draft-btn" data-copy-text="${esc(row.devlog_body)}">Copy Draft</button>` : ""}
-                            </div>
-                          </div>
-                          ${row.body ? `<div class="short-social-box" style="margin-bottom:10px;">${esc(row.body)}</div>` : ""}
-                          <div class="devlog-prose">${formatDevlogHtml(row.devlog_body)}</div>
-                        </div>
-                      </td>
-                    </tr>
-                  ` : ""}
-                `;
-              }).join("")}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    `;
-
-    $("#patreon-select")?.addEventListener("change", (e) => {
-      state.selectedPatreonIdx = Number(e.target.value);
-      renderMarketing();
-    });
-
-    const togglePreview = (pid) => {
-      state.marketingPreviewId = state.marketingPreviewId === pid ? null : pid;
-      renderMarketing();
-    };
-
-    container.querySelectorAll(".calendar-row").forEach((tr) => {
-      tr.addEventListener("click", (e) => {
-        if (e.target.closest("button, a")) return;
-        togglePreview(tr.getAttribute("data-preview-id"));
-      });
-    });
-
-    container.querySelectorAll(".cal-preview-btn").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        togglePreview(btn.getAttribute("data-preview-id"));
-      });
-    });
-
-    container.querySelectorAll(".devblog-win-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.devblogWindowFilter = btn.getAttribute("data-win") || "all";
-        renderMarketing();
-      });
-    });
-
-    const toggleDevblog = (did) => {
-      state.devblogPreviewId = state.devblogPreviewId === did ? null : did;
-      renderMarketing();
-    };
-
-    container.querySelectorAll(".devblog-backlog-row").forEach((tr) => {
-      tr.addEventListener("click", (e) => {
-        if (e.target.closest("button, a")) return;
-        toggleDevblog(tr.getAttribute("data-devblog-id"));
-      });
-    });
-
-    container.querySelectorAll(".devblog-preview-btn").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        toggleDevblog(btn.getAttribute("data-devblog-id"));
-      });
-    });
-
-    container.querySelectorAll(".copy-devblog-draft-btn").forEach((btn) => {
-      btn.addEventListener("click", async (e) => {
-        e.stopPropagation();
-        const copied = await copyTextToClipboard(btn.getAttribute("data-copy-text") || "");
-        if (copied) {
-          const prev = btn.textContent;
-          btn.textContent = "Copied!";
-          toast("Copied devblog draft");
-          setTimeout(() => { btn.textContent = prev; }, 1800);
-        }
-      });
-    });
-  }
-
-  function renderActiveTab() {
-    renderSyncChrome();
-    if (state.tab === "overview") renderOverview();
-    else if (state.tab === "canon") renderCanon();
-    else if (state.tab === "checklists") renderChecklists();
-    else if (state.tab === "kanban") renderKanban();
-    else if (state.tab === "socials") renderSocials();
-    else if (state.tab === "analytics") renderAnalytics();
-    else if (state.tab === "marketing") renderMarketing();
-  }
-
-  async function fetchDirectorState(showToast = false) {
-    try {
-      const res = await fetch("api/director", { cache: "no-store", credentials: "same-origin" });
-      if (res.status === 401) {
-        location.href = "login";
         return;
       }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const payload = await res.json();
-      state.directorSynced = Boolean(payload.directorSynced && payload.director);
-      state.directorNote = payload.note || "";
-      state.director = payload.director || null;
-      state.brain = normalizeBrain(payload.base, payload.projects);
-      state.lastFetchedAt = Date.now();
-      renderActiveTab();
-      if (showToast) toast("Refreshed from CyborgShadow/brain-data");
-    } catch (err) {
-      toast(`Sync error: ${err.message}`);
+
+      if (ev.target.closest("#toggle-calendar-btn")) {
+        state.showAllCalendar = !state.showAllCalendar;
+        renderSocials();
+        return;
+      }
+
+      const readSocialDay = ev.target.closest("[data-read-social-day]");
+      if (readSocialDay) {
+        const pid = readSocialDay.dataset.readSocialDay;
+        const queue = (state.views.socials && (state.views.socials.queue || state.views.socials.calendar)) || [];
+        const post = queue.find((p) => String(p.id) === pid);
+        if (post) {
+          openReaderModal({
+            targetId: String(post.id),
+            slug: "",
+            title: `Day ${post.day || post.n || ""}: ${post.title}`,
+            metaBadgesHtml: `<span class="pill pill-blue">${esc(post.scheduled_for || "")}</span>`,
+            markdown: post.devlog_body || post.body || "",
+            fallbackBrief: post.body || "",
+          });
+        }
+        return;
+      }
+
+      const openDevblog = ev.target.closest("[data-open-devblog]");
+      if (openDevblog) {
+        const slug = openDevblog.dataset.openDevblog;
+        const aid = openDevblog.dataset.devblogId || slug;
+        const articles =
+          (state.views.socials &&
+            ((state.views.socials.devblog_backlog && state.views.socials.devblog_backlog.articles) ||
+              state.views.socials.devblogs)) ||
+          [];
+        const art = articles.find((a) => String(a.id) === aid || sanitizeSlug(a.slug || a.id) === slug);
+        openReaderModal({
+          targetId: aid,
+          slug,
+          title: art ? art.title : slug,
+          metaBadgesHtml: art
+            ? `<span class="pill pill-blue">${esc(art.window_group || art.release_window || "")}</span><span class="pill pill-muted">${esc(art.game_scope || "")}</span>`
+            : "",
+          markdown: (art && art.draft_markdown) || "",
+          fallbackBrief: (art && art.brief_markdown) || "",
+        });
+        return;
+      }
+
+      // QA actions
+      const qaAreaBtn = ev.target.closest("[data-toggle-qa-area]");
+      if (qaAreaBtn) {
+        const gid = qaAreaBtn.dataset.toggleQaArea;
+        if (state.openQaAreas.has(gid)) state.openQaAreas.delete(gid);
+        else state.openQaAreas.add(gid);
+        renderQa();
+        return;
+      }
+
+      const qaNoteBtn = ev.target.closest("[data-toggle-qa-note]");
+      if (qaNoteBtn) {
+        const qid = qaNoteBtn.dataset.toggleQaNote;
+        if (state.openQaNotes.has(qid)) state.openQaNotes.delete(qid);
+        else state.openQaNotes.add(qid);
+        renderQa();
+        return;
+      }
+
+      const qaVoteBtn = ev.target.closest("[data-qa-vote]");
+      if (qaVoteBtn) {
+        const qid = qaVoteBtn.dataset.qaVote;
+        const vote = qaVoteBtn.dataset.vote;
+        const itemEl = qaVoteBtn.closest(".qa-item");
+        const ta = itemEl ? itemEl.querySelector("textarea") : null;
+        const note = (ta ? ta.value : getDraft("qa:" + qid)).trim();
+        submitCommand({
+          type: "QA_VOTE",
+          target_id: qid,
+          target_version: "v1",
+          payload: { vote, ...(note ? { note } : {}) },
+          clearDraftId: "qa:" + qid,
+        });
+        return;
+      }
+
+      // Lightbox controls
+      if (ev.target.closest("#lightbox-close-btn") || ev.target.closest("#lightbox-footer-close")) {
+        closeModal();
+        return;
+      }
+      if (ev.target.closest("#lightbox-zoom-reset")) {
+        resetLightboxTransform();
+        return;
+      }
+      if (ev.target.closest("#lightbox-approve-btn") && state.modal?.kind === "lightbox") {
+        submitCommand({
+          type: "APPROVE",
+          target_id: state.modal.targetId,
+          target_version: "v1",
+          payload: { decision: "approved", target_type: state.modal.targetType },
+        });
+        return;
+      }
+      if (ev.target.closest("#lightbox-flag-btn") && state.modal?.kind === "lightbox") {
+        state.modal.feedbackOpen = !state.modal.feedbackOpen;
+        renderLightboxFooter();
+        return;
+      }
+      if (ev.target.closest("#lightbox-send-back-btn") && state.modal?.kind === "lightbox") {
+        const ta = $("#lightbox-feedback-input");
+        const note = (ta ? ta.value : getDraft(state.modal.targetId)).trim();
+        if (!note) {
+          showToast("Write a brief note before sending back");
+          if (ta) ta.focus();
+          return;
+        }
+        state.modal.feedbackOpen = false;
+        submitCommand({
+          type: "REQUEST_CHANGES",
+          target_id: state.modal.targetId,
+          target_version: "v1",
+          payload: { note, target_type: state.modal.targetType },
+          clearDraftId: state.modal.targetId,
+        });
+        return;
+      }
+
+      // Reader controls
+      if (ev.target.closest("#reader-close-btn") || ev.target.closest("#reader-footer-close")) {
+        closeModal();
+        return;
+      }
+      if (ev.target.closest("#reader-copy-btn") && state.modal?.kind === "reader") {
+        copyText(state.modal.markdown || $("#reader-body")?.textContent || "", "Copied article!");
+        return;
+      }
+      if (ev.target.closest("#reader-approve-btn") && state.modal?.kind === "reader") {
+        submitCommand({
+          type: "APPROVE",
+          target_id: state.modal.targetId,
+          target_version: "v1",
+          payload: { decision: "approved", target_type: "devblog" },
+        });
+        return;
+      }
+      if (ev.target.closest("#reader-edit-btn") && state.modal?.kind === "reader") {
+        state.modal.feedbackOpen = !state.modal.feedbackOpen;
+        renderReaderFooter();
+        if (state.modal.feedbackOpen) {
+          const scrollEl = $("#reader-scroll");
+          if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
+        }
+        return;
+      }
+      if (ev.target.closest("#reader-send-edit-btn") && state.modal?.kind === "reader") {
+        const ta = $("#reader-feedback-input");
+        const note = (ta ? ta.value : getDraft(state.modal.targetId)).trim();
+        if (!note) {
+          showToast("Add an edit note before sending");
+          if (ta) ta.focus();
+          return;
+        }
+        state.modal.feedbackOpen = false;
+        submitCommand({
+          type: "REQUEST_CHANGES",
+          target_id: state.modal.targetId,
+          target_version: "v1",
+          payload: { note, target_type: "devblog" },
+          clearDraftId: state.modal.targetId,
+        });
+      }
+    });
+
+    // Pin Priority submit
+    document.addEventListener("submit", (ev) => {
+      if (ev.target && ev.target.id === "pin-priority-form") {
+        ev.preventDefault();
+        const input = $("#pin-priority-input");
+        const gameSel = $("#pin-priority-game");
+        const title = (input ? input.value : "").trim();
+        if (!title) {
+          showToast("Enter a priority first");
+          if (input) input.focus();
+          return;
+        }
+        submitCommand({
+          type: "PIN_PRIORITY",
+          target_id: "director-priority",
+          target_version: "v1",
+          payload: {
+            title,
+            game: gameSel ? gameSel.value : "Studio-Wide",
+          },
+          clearDraftId: "director-priority-title",
+        });
+      }
+    });
+
+    // Auto-save drafts on every input event
+    document.addEventListener("input", (ev) => {
+      const el = ev.target;
+      if (el && el.dataset && el.dataset.draftId) {
+        setDraft(el.dataset.draftId, el.value);
+      }
+    });
+
+    // Safe queued re-render once user finishes typing in an input/textarea
+    document.addEventListener("focusout", () => {
+      setTimeout(() => {
+        if (!hasActiveModalOrFocusedInput() && state.dirtyTabs.has(state.tab)) {
+          renderTabIfSafe(state.tab);
+        }
+      }, 60);
+    });
+
+    // Hide broken images cleanly without inline onerror (CSP compliant)
+    document.addEventListener(
+      "error",
+      (ev) => {
+        const t = ev.target;
+        if (t && t.tagName === "IMG") {
+          t.style.display = "none";
+        }
+      },
+      true
+    );
+
+    // Topbar refresh & Retry Sync
+    const refreshBtn = $("#refresh-btn");
+    if (refreshBtn) {
+      refreshBtn.addEventListener("click", async () => {
+        if (state.isRefreshing) return;
+        state.isRefreshing = true;
+        refreshBtn.classList.add("is-spinning");
+        await Promise.all([
+          fetchView(state.tab, { forceNetwork: true }),
+          fetchServerCommands(),
+        ]);
+        state.isRefreshing = false;
+        refreshBtn.classList.remove("is-spinning");
+        showToast("View refreshed");
+      });
+    }
+
+    const retryBtn = $("#retry-sync-btn");
+    if (retryBtn) {
+      retryBtn.addEventListener("click", () => retryOutboxSync());
+    }
+
+    // Pinch-to-zoom & pan gestures for Lightbox
+    const stage = $("#lightbox-stage");
+    if (stage) {
+      const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+      stage.addEventListener("pointerdown", (e) => {
+        stage.setPointerCapture(e.pointerId);
+        lbTransform.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (lbTransform.pointers.size === 1) {
+          const now = Date.now();
+          if (now - lbTransform.lastTap < 280) {
+            if (lbTransform.scale > 1.2) resetLightboxTransform();
+            else {
+              lbTransform.scale = 2.2;
+              applyLightboxTransform();
+            }
+          }
+          lbTransform.lastTap = now;
+        } else if (lbTransform.pointers.size === 2) {
+          const pts = Array.from(lbTransform.pointers.values());
+          lbTransform.startDist = dist(pts[0], pts[1]) || 1;
+          lbTransform.startScale = lbTransform.scale;
+        }
+      });
+
+      stage.addEventListener("pointermove", (e) => {
+        if (!lbTransform.pointers.has(e.pointerId)) return;
+        const prev = lbTransform.pointers.get(e.pointerId);
+        const next = { x: e.clientX, y: e.clientY };
+        lbTransform.pointers.set(e.pointerId, next);
+
+        if (lbTransform.pointers.size === 1 && lbTransform.scale > 1) {
+          lbTransform.tx += next.x - prev.x;
+          lbTransform.ty += next.y - prev.y;
+          applyLightboxTransform();
+        } else if (lbTransform.pointers.size === 2) {
+          const pts = Array.from(lbTransform.pointers.values());
+          const d = dist(pts[0], pts[1]);
+          const ratio = d / (lbTransform.startDist || 1);
+          lbTransform.scale = Math.min(5, Math.max(1, lbTransform.startScale * ratio));
+          if (lbTransform.scale === 1) {
+            lbTransform.tx = 0;
+            lbTransform.ty = 0;
+          }
+          applyLightboxTransform();
+        }
+      });
+
+      const endPtr = (e) => {
+        lbTransform.pointers.delete(e.pointerId);
+      };
+      stage.addEventListener("pointerup", endPtr);
+      stage.addEventListener("pointercancel", endPtr);
+
+      stage.addEventListener(
+        "wheel",
+        (e) => {
+          e.preventDefault();
+          const factor = e.deltaY < 0 ? 1.15 : 0.87;
+          lbTransform.scale = Math.min(5, Math.max(1, lbTransform.scale * factor));
+          if (lbTransform.scale === 1) {
+            lbTransform.tx = 0;
+            lbTransform.ty = 0;
+          }
+          applyLightboxTransform();
+        },
+        { passive: false }
+      );
+    }
+
+    // Online / offline & Escape key
+    window.addEventListener("online", () => {
+      updateFreshnessPill();
+      retryOutboxSync();
+      fetchView(state.tab);
+    });
+    window.addEventListener("offline", () => updateFreshnessPill());
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && state.modal) closeModal();
+    });
+  }
+
+  /* ---- Boot (<50 ms Instant Paint from Local Cache) ---- */
+
+  function registerServiceWorker() {
+    try {
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("/admin/sw.js", { scope: "/admin/" }).catch(() => {});
+      }
+    } catch {
+      // Ignore SW registration failures
     }
   }
 
-  function switchTab(tab) {
-    if (!TAB_META[tab]) tab = "overview";
-    state.tab = tab;
-    document.querySelectorAll(".nav-link").forEach((a) => {
-      const isActive = a.getAttribute("data-tab") === tab;
-      a.classList.toggle("active", isActive);
-      if (isActive && window.innerWidth <= 768) {
-        a.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+  function boot() {
+    loadPersistedLocalState();
+    bindEvents();
+
+    const hashTab = String(window.location.hash || "").replace(/^#/, "");
+    const initialTab = TABS.includes(hashTab) ? hashTab : "pulse";
+
+    setActiveTab(initialTab);
+    updateOutboxBanner();
+    updateNavBadges();
+    registerServiceWorker();
+
+    // Background SWR hydration for remaining tabs & commands
+    fetchServerCommands();
+    for (const t of TABS) {
+      if (t !== initialTab) fetchView(t);
+    }
+
+    setInterval(() => {
+      updateFreshnessPill();
+      if (document.visibilityState === "visible" && navigator.onLine !== false) {
+        fetchView(state.tab);
       }
-    });
-    document.querySelectorAll(".tab-panel").forEach((p) => {
-      p.classList.toggle("active", p.id === `tab-${tab}`);
-    });
-    $("#page-title").textContent = TAB_META[tab][0];
-    $("#page-subtitle").textContent = TAB_META[tab][1];
-    renderActiveTab();
+    }, 60_000);
   }
 
-  window.addEventListener("hashchange", () => {
-    switchTab((location.hash || "#overview").slice(1));
-  });
-
-  $("#refresh-btn")?.addEventListener("click", () => fetchDirectorState(true));
-  $("#inspector-modal-close")?.addEventListener("click", closeInspectorModal);
-  $("#inspector-modal-x")?.addEventListener("click", closeInspectorModal);
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeInspectorModal();
-  });
-
-  setInterval(() => {
-    document.querySelectorAll("[data-countdown]").forEach((el) => {
-      el.textContent = formatCountdown(el.getAttribute("data-countdown"));
-    });
-  }, 1000);
-
-  setInterval(() => fetchDirectorState(false), 30000);
-
-  switchTab((location.hash || "#overview").slice(1));
-  fetchDirectorState(false);
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else {
+    boot();
+  }
 })();

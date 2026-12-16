@@ -3,105 +3,198 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>CyborgShadow Studios — Director's Portal</title>
+  <meta name="theme-color" content="#0f1117" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>CyborgShadow Director</title>
   <meta name="robots" content="noindex, nofollow" />
   <meta name="referrer" content="no-referrer" />
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="manifest" href="/admin/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f1117'/%3E%3Cpath d='M24 14h16M27 14v5h10v-5M20 27a12 12 0 0 1 24 0v16a4 4 0 0 1-4 4H24a4 4 0 0 1-4-4V27z' fill='none' stroke='%23e5a93c' stroke-width='3'/%3E%3Ccircle cx='32' cy='34' r='4.5' fill='%23e5a93c'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/admin/styles.css" />
 </head>
 <body>
   <div class="app-shell">
-    <aside class="sidebar">
-      <div>
+    <!-- Desktop Left Rail (> 768px) -->
+    <aside class="desktop-rail" aria-label="Director Navigation">
+      <div class="rail-top">
         <div class="brand">
           <div class="lantern-badge" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <path d="M9 4h6M10 4v2h4V4M7 9a5 5 0 0 1 10 0v7a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V9z"/>
               <path d="M12 10v4M10 18v2M14 18v2"/>
             </svg>
           </div>
           <div>
             <div class="brand-title">cyborgshadow</div>
-            <div class="brand-sub">Director's Portal</div>
+            <div class="brand-sub">Director Deck</div>
           </div>
         </div>
 
-        <nav class="nav-list" aria-label="Director Navigation">
-          <a href="#overview" class="nav-link active" data-tab="overview">
-            <span class="nav-dot"></span>Overview &amp; Readiness
-          </a>
-          <a href="#canon" class="nav-link" data-tab="canon">
-            <span class="nav-dot"></span>Universe, Canon, &amp; Assets
-          </a>
-          <a href="#checklists" class="nav-link" data-tab="checklists">
-            <span class="nav-dot"></span>QA &amp; Checklists
-          </a>
-          <a href="#kanban" class="nav-link" data-tab="kanban">
-            <span class="nav-dot"></span>Kanban Board
-          </a>
-          <a href="#socials" class="nav-link" data-tab="socials">
-            <span class="nav-dot"></span>Socials Queue
-          </a>
-          <a href="#analytics" class="nav-link" data-tab="analytics">
-            <span class="nav-dot"></span>Analytics &amp; Inbox
-          </a>
-          <a href="#marketing" class="nav-link" data-tab="marketing">
-            <span class="nav-dot"></span>Marketing &amp; Plans
-          </a>
+        <nav class="rail-nav" id="rail-nav">
+          <button type="button" class="rail-btn active" data-tab="pulse">
+            <span class="nav-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>
+            </span>
+            <span class="nav-label">Pulse</span>
+          </button>
+          <button type="button" class="rail-btn" data-tab="review">
+            <span class="nav-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M8 12l3 3 5-6"/></svg>
+            </span>
+            <span class="nav-label">Review</span>
+            <span class="nav-badge hidden" id="rail-review-badge">0</span>
+          </button>
+          <button type="button" class="rail-btn" data-tab="world">
+            <span class="nav-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+            </span>
+            <span class="nav-label">World</span>
+          </button>
+          <button type="button" class="rail-btn" data-tab="socials">
+            <span class="nav-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/></svg>
+            </span>
+            <span class="nav-label">Socials</span>
+            <span class="nav-badge hidden" id="rail-socials-badge">0</span>
+          </button>
+          <button type="button" class="rail-btn" data-tab="qa">
+            <span class="nav-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l7 4v6c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6l7-4z"/><path d="M9 12l2 2 4-4"/></svg>
+            </span>
+            <span class="nav-label">QA</span>
+          </button>
         </nav>
       </div>
 
-      <div class="sidebar-footer">
-        <div class="runtime-pill" id="sync-status-pill">
-          <span class="pulse-dot"></span>
-          <span id="sync-status-text">Connecting…</span>
-        </div>
-        <div class="director-note" id="snapshot-meta">Cloud Read-Only · GitHub Auth</div>
-        <div class="sidebar-actions">
-          <a class="btn btn-sm btn-ghost" href="logout">Sign out</a>
-        </div>
+      <div class="rail-footer">
+        <div class="rail-meta muted small" id="rail-outbox-summary">Outbox clear</div>
+        <a class="btn btn-ghost btn-sm" href="/admin/logout">Sign out</a>
       </div>
     </aside>
 
-    <main class="main-area">
+    <!-- Main Content Shell -->
+    <div class="main-shell">
       <header class="topbar">
-        <div>
-          <h1 id="page-title">Overview &amp; Launch Readiness</h1>
-          <p id="page-subtitle" class="muted">Milestone countdowns, per-game 6-pillar scorecards, and live agent feed.</p>
+        <div class="topbar-left">
+          <div class="mobile-lantern" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 4h6M10 4v2h4V4M7 9a5 5 0 0 1 10 0v7a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V9z"/>
+              <path d="M12 10v4"/>
+            </svg>
+          </div>
+          <div class="topbar-titles">
+            <h1 id="page-title">Pulse</h1>
+            <div class="topbar-sub muted" id="page-subtitle">Launch North Star &amp; Studio Health</div>
+          </div>
         </div>
+
         <div class="topbar-actions">
-          <span class="pill pill-muted mono" id="last-poll-label">Syncing…</span>
-          <button id="refresh-btn" class="btn btn-ghost" type="button">↻ Refresh</button>
+          <button type="button" class="freshness-pill" id="freshness-pill" title="Studio sync status">
+            <span class="pulse-dot" id="freshness-dot"></span>
+            <span id="freshness-text">Loading…</span>
+          </button>
+          <button type="button" class="icon-btn" id="refresh-btn" aria-label="Refresh active view" title="Refresh">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+              <path d="M21 3v6h-6"/>
+            </svg>
+          </button>
         </div>
       </header>
 
-      <div id="sync-banner" class="sync-banner hidden" role="status"></div>
-
-      <section id="tab-overview" class="tab-panel active"></section>
-      <section id="tab-canon" class="tab-panel"></section>
-      <section id="tab-checklists" class="tab-panel"></section>
-      <section id="tab-kanban" class="tab-panel"></section>
-      <section id="tab-socials" class="tab-panel"></section>
-      <section id="tab-analytics" class="tab-panel"></section>
-      <section id="tab-marketing" class="tab-panel"></section>
-    </main>
-  </div>
-
-  <!-- Character & Scene Canon Inspector Modal -->
-  <div id="inspector-modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-backdrop" id="inspector-modal-close"></div>
-    <div class="modal-card inspector-modal-card">
-      <div class="modal-header">
-        <div>
-          <div id="inspector-title" class="modal-title">Canon Inspector</div>
-          <div id="inspector-subtitle" class="muted mono small"></div>
+      <!-- Offline / Outbox Sync Bar -->
+      <div id="outbox-banner" class="outbox-banner hidden" role="status" aria-live="polite">
+        <div class="outbox-banner-info">
+          <span class="badge badge-amber" id="outbox-count-badge">0</span>
+          <span id="outbox-banner-text">Saved on Device</span>
         </div>
-        <button class="btn btn-sm btn-ghost" id="inspector-modal-x" type="button">✕ Close</button>
+        <div class="outbox-banner-actions">
+          <button type="button" class="btn btn-amber btn-sm" id="retry-sync-btn">Retry Sync</button>
+        </div>
       </div>
-      <div id="inspector-body" class="inspector-modal-body"></div>
+
+      <main class="main-area" id="main-area">
+        <section id="tab-pulse" class="tab-panel active" aria-label="Pulse"></section>
+        <section id="tab-review" class="tab-panel" aria-label="Review"></section>
+        <section id="tab-world" class="tab-panel" aria-label="World"></section>
+        <section id="tab-socials" class="tab-panel" aria-label="Socials"></section>
+        <section id="tab-qa" class="tab-panel" aria-label="QA"></section>
+      </main>
     </div>
   </div>
 
+  <!-- Sticky Android Thumb-Zone Bottom Nav (<= 768px) -->
+  <nav class="bottom-nav" id="bottom-nav" aria-label="Primary Navigation">
+    <button type="button" class="bnav-btn active" data-tab="pulse">
+      <span class="bnav-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>
+      </span>
+      <span class="bnav-label">Pulse</span>
+    </button>
+    <button type="button" class="bnav-btn" data-tab="review">
+      <span class="bnav-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M8 12l3 3 5-6"/></svg>
+      </span>
+      <span class="bnav-label">Review</span>
+      <span class="bnav-badge hidden" id="nav-review-badge">0</span>
+    </button>
+    <button type="button" class="bnav-btn" data-tab="world">
+      <span class="bnav-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+      </span>
+      <span class="bnav-label">World</span>
+    </button>
+    <button type="button" class="bnav-btn" data-tab="socials">
+      <span class="bnav-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/></svg>
+      </span>
+      <span class="bnav-label">Socials</span>
+      <span class="bnav-badge hidden" id="nav-socials-badge">0</span>
+    </button>
+    <button type="button" class="bnav-btn" data-tab="qa">
+      <span class="bnav-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l7 4v6c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6l7-4z"/><path d="M9 12l2 2 4-4"/></svg>
+      </span>
+      <span class="bnav-label">QA</span>
+    </button>
+  </nav>
+
+  <!-- Full-Screen Pinch/Zoom Image Lightbox Modal -->
+  <div id="lightbox-modal" class="fs-modal hidden" role="dialog" aria-modal="true" aria-labelledby="lightbox-title">
+    <div class="fs-modal-header">
+      <div class="fs-modal-titles">
+        <div id="lightbox-title" class="fs-modal-title">Inspect Asset</div>
+        <div id="lightbox-meta" class="fs-modal-meta"></div>
+      </div>
+      <div class="fs-modal-top-actions">
+        <button type="button" class="btn btn-ghost btn-sm" id="lightbox-zoom-reset">1x</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="lightbox-close-btn">✕ Close</button>
+      </div>
+    </div>
+    <div class="lightbox-stage" id="lightbox-stage">
+      <img id="lightbox-img" class="lightbox-img" alt="" draggable="false" />
+    </div>
+    <div class="fs-modal-footer" id="lightbox-footer"></div>
+  </div>
+
+  <!-- Full-Screen Distraction-Free Reader Modal -->
+  <div id="reader-modal" class="fs-modal hidden" role="dialog" aria-modal="true" aria-labelledby="reader-title">
+    <div class="fs-modal-header">
+      <div class="fs-modal-titles">
+        <div id="reader-title" class="fs-modal-title">Article Reader</div>
+        <div id="reader-meta" class="fs-modal-meta"></div>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" id="reader-close-btn">✕ Close</button>
+    </div>
+    <div class="reader-scroll" id="reader-scroll">
+      <article class="reader-body" id="reader-body"></article>
+      <div class="reader-feedback-wrap" id="reader-feedback-wrap"></div>
+    </div>
+    <div class="fs-modal-footer" id="reader-footer"></div>
+  </div>
+
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
-  <script src="app.js"></script>
+  <script src="/admin/app.js"></script>
 </body>
 </html>
