@@ -102,6 +102,8 @@
     analyticsSort: { key: "engagement_score", dir: -1 },
     selectedPatreonIdx: 0,
     marketingPreviewId: null,
+    devblogWindowFilter: "all",
+    devblogPreviewId: null,
   };
 
   const $ = (sel) => document.querySelector(sel);
@@ -141,13 +143,13 @@
 
   function statusPillClass(status) {
     const s = String(status || "").toLowerCase();
-    if (s === "green" || s === "same" || s === "approved" || s === "locked canon" || s === "locked_canon" || s === "valid" || s.startsWith("locked") || s.startsWith("cleaned") || s.startsWith("rigged") || s.includes("live") || s.includes("posted")) {
+    if (s === "green" || s === "same" || s === "approved" || s === "locked canon" || s === "locked_canon" || s === "valid" || s === "published" || s.startsWith("locked") || s.startsWith("cleaned") || s.startsWith("rigged") || s.includes("live") || s.includes("posted")) {
       return "pill-green";
     }
-    if (s === "blue" || s === "approved_ready_to_post" || s === "queued" || s.includes("dry-run") || s.includes("browser") || s === "concept ready" || s.startsWith("ready for")) {
+    if (s === "blue" || s === "approved_ready_to_post" || s === "queued" || s === "draft_ready" || s === "held_until_day_31" || s.includes("dry-run") || s.includes("browser") || s === "concept ready" || s.startsWith("ready for")) {
       return "pill-blue";
     }
-    if (s === "amber" || s === "needs_edit" || s.includes("progress") || s.includes("candidate") || s === "check" || s === "pending_review" || s === "scheduled" || s.includes("awaiting") || s.includes("partial") || s.includes("no studio") || s.includes("align")) {
+    if (s === "amber" || s === "needs_edit" || s === "backlog_approved_topics_pending" || s.includes("progress") || s.includes("candidate") || s === "check" || s === "pending_review" || s === "scheduled" || s.includes("awaiting") || s.includes("partial") || s.includes("no studio") || s.includes("align")) {
       return "pill-amber";
     }
     if (s === "red" || s === "different" || s === "none" || s === "rejected" || s === "flag_violation" || s === "missing" || s.includes("needs")) {
@@ -157,9 +159,40 @@
   }
 
   function formatStatusLabel(status) {
-    if (status === "pending_review") return "Pending Review";
-    if (status === "approved_ready_to_post") return "Approved — Queued";
+    const s = String(status || "").trim().toLowerCase();
+    if (s === "published") return "Published (LIVE)";
+    if (s === "pending_review") return "Pending Review";
+    if (s === "approved_ready_to_post") return "Approved — Queued";
+    if (s === "backlog_approved_topics_pending") return "Topics Approved — Draft Pending";
+    if (s === "held_until_day_31") return "Held Until Day 31+ (Window B)";
+    if (s === "draft_ready") return "Draft Ready";
     return status || "Pending";
+  }
+
+  async function copyTextToClipboard(text) {
+    const val = String(text ?? "");
+    if (!val) return false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(val);
+        return true;
+      }
+    } catch {
+      // Fallback below
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = val;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return Boolean(ok);
+    } catch {
+      return false;
+    }
   }
 
   function charCountMeta(len) {
@@ -174,12 +207,20 @@
     const renderInline = (chunk) => {
       let safe = esc(chunk);
       safe = safe.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      safe = safe.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+      safe = safe.replace(/`([^`]+)`/g, "<code>$1</code>");
       safe = safe.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
       return safe.replace(/\n/g, "<br/>");
     };
     return text
       .split(/\n\s*\n/)
-      .map((para) => `<p class="devlog-para">${renderInline(para.trim())}</p>`)
+      .map((para) => {
+        const p = para.trim();
+        if (p.startsWith("### ")) return `<h5 style="margin:12px 0 4px;font-size:13px;color:var(--amber);">${renderInline(p.slice(4))}</h5>`;
+        if (p.startsWith("## ")) return `<h4 style="margin:14px 0 6px;font-size:14px;color:var(--amber);">${renderInline(p.slice(3))}</h4>`;
+        if (p.startsWith("# ")) return `<h3 style="margin:0 0 8px;font-size:16px;">${renderInline(p.slice(2))}</h3>`;
+        return `<p class="devlog-para">${renderInline(p)}</p>`;
+      })
       .join("");
   }
 
@@ -1896,7 +1937,7 @@
       const st = String(q.status || "");
       if (state.socialsFilter === "pending" && st !== "pending_review") return false;
       if (state.socialsFilter === "queued" && !["Queued", "Approved", "approved_ready_to_post", "scheduled"].includes(st)) return false;
-      if (state.socialsFilter === "published" && !st.toLowerCase().includes("live") && !st.toLowerCase().includes("dry-run")) return false;
+      if (state.socialsFilter === "published" && !st.toLowerCase().includes("live") && !st.toLowerCase().includes("published") && !st.toLowerCase().includes("dry-run")) return false;
       if (state.socialsSearch) {
         const hay = `${q.title} ${q.body} ${q.devlog_body} ${(q.platforms || []).join(" ")}`.toLowerCase();
         if (!hay.includes(state.socialsSearch.toLowerCase())) return false;
@@ -2105,6 +2146,15 @@
               </div>
               ${e.post_title ? `<div class="muted small" style="margin-top:4px;font-size:11px;">On: ${esc(e.post_title)}</div>` : ""}
               <p class="small" style="margin:6px 0 8px;">${esc(e.text)}</p>
+              ${e.suggested_reply ? `
+                <div class="suggested-reply-box">
+                  <div class="suggested-reply-head">
+                    <span class="suggested-reply-title">Tobin's Suggested Reply</span>
+                    <button type="button" class="btn btn-sm btn-ghost copy-suggested-reply-btn" data-copy-text="${esc(e.suggested_reply)}">Copy</button>
+                  </div>
+                  <div class="suggested-reply-body">${esc(e.suggested_reply)}</div>
+                </div>
+              ` : ""}
               ${e.reply_text ? `<div class="small muted" style="background:#12151d;border:1px solid var(--border);border-radius:6px;padding:7px 9px;margin-bottom:8px;"><strong>Reply:</strong> ${esc(e.reply_text)}</div>` : ""}
               ${link ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary">Open Live Thread ↗</a>` : ""}
             </div>
@@ -2193,6 +2243,21 @@
       renderAnalytics();
     });
 
+    container.querySelectorAll(".copy-suggested-reply-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const text = btn.getAttribute("data-copy-text") || "";
+        const copied = await copyTextToClipboard(text);
+        if (copied) {
+          const prev = btn.textContent;
+          btn.textContent = "Copied!";
+          toast("Copied Tobin's suggested reply");
+          setTimeout(() => { btn.textContent = prev; }, 1800);
+        } else {
+          toast("Copy failed — select and copy manually");
+        }
+      });
+    });
+
     container.querySelectorAll("th[data-sort]").forEach((th) => {
       th.addEventListener("click", () => {
         const key = th.getAttribute("data-sort");
@@ -2223,6 +2288,14 @@
     const drafts = mkt.patreon_drafts || [];
     const activeDraft = drafts[state.selectedPatreonIdx] || drafts[0];
     const calendar = state.director.socials?.queue || [];
+    const backlog = mkt.devblog_backlog || {};
+    const backlogArticles = backlog.articles || [];
+    const backlogSum = backlog.summary || {};
+    const unmatchedDrafts = backlog.unmatched_drafts || [];
+    const filteredBacklog = backlogArticles.filter((a) => {
+      if (state.devblogWindowFilter === "all") return true;
+      return a.window_group === state.devblogWindowFilter;
+    });
 
     container.innerHTML = `
       <div class="grid-2" style="margin-bottom:18px;">
@@ -2270,6 +2343,116 @@
           </select>
         </div>
         <pre class="small" style="white-space:pre-wrap;font-family:inherit;background:#12151d;padding:12px;border-radius:8px;border:1px solid var(--border);max-height:360px;overflow:auto;">${esc(activeDraft ? activeDraft.content : "No Patreon drafts synced.")}</pre>
+      </div>
+
+      <div class="card" style="margin-bottom:18px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+          <div>
+            <h3 style="margin:0;font-size:16px;">Studio Devblog Backlog (${backlogArticles.length} Articles — Window A &amp; Window B)</h3>
+            <p class="muted small" style="margin:4px 0 0;">
+              Source: <code>${esc(backlog.source_doc || "devlogs/dec16-studio-devblog-backlog.md")}</code> · Click any article to read its draft or craft brief.
+            </p>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <span class="pill pill-green">${backlogSum.drafted || 0}/${backlogArticles.length} Drafted</span>
+            <button type="button" class="btn btn-sm devblog-win-btn ${state.devblogWindowFilter === "all" ? "btn-primary" : ""}" data-win="all">All (${backlogArticles.length})</button>
+            <button type="button" class="btn btn-sm devblog-win-btn ${state.devblogWindowFilter === "Window A" ? "btn-primary" : ""}" data-win="Window A">Window A (${backlogSum.window_a || 0})</button>
+            <button type="button" class="btn btn-sm devblog-win-btn ${state.devblogWindowFilter === "Window B" ? "btn-primary" : ""}" data-win="Window B">Window B (${backlogSum.window_b || 0})</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Article Title</th>
+                <th>Window</th>
+                <th>Game Scope</th>
+                <th>Platforms</th>
+                <th>Status</th>
+                <th>Draft</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${filteredBacklog.length === 0 ? `<tr><td colspan="7" class="muted small">No devblog backlog articles synced yet.</td></tr>` : filteredBacklog.map((art) => {
+                const isOpen = state.devblogPreviewId === art.id;
+                const winCls = art.window_group === "Window A" ? "pill-amber" : "pill-blue";
+                return `
+                  <tr class="devblog-backlog-row ${isOpen ? "is-expanded" : ""}" data-devblog-id="${esc(art.id)}" style="cursor:pointer;">
+                    <td class="mono">#${esc(art.order)}</td>
+                    <td><strong>${esc(art.title)}</strong></td>
+                    <td><span class="pill ${winCls}">${esc(art.release_window)}</span></td>
+                    <td class="small">${esc(art.game_scope)}</td>
+                    <td><div style="display:flex;gap:4px;flex-wrap:wrap;">${(art.platforms || []).map((p) => `<span class="pill pill-muted">${esc(p)}</span>`).join("")}</div></td>
+                    <td><span class="pill ${statusPillClass(art.status)}">${esc(formatStatusLabel(art.status))}</span></td>
+                    <td><button type="button" class="btn btn-sm ${isOpen ? "btn-primary" : ""} devblog-preview-btn" data-devblog-id="${esc(art.id)}">${isOpen ? "Hide" : (art.has_draft ? "Read Draft" : "Read Brief")}</button></td>
+                  </tr>
+                  ${isOpen ? `
+                    <tr class="calendar-preview-row">
+                      <td colspan="7">
+                        <div class="cal-preview-card">
+                          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+                            <div>
+                              <h4 style="margin:0;font-size:15px;">#${esc(art.order)} · ${esc(art.title)}</h4>
+                              <div class="muted small" style="margin-top:3px;">${esc(art.release_window)} · ${esc(art.game_scope)}</div>
+                            </div>
+                            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                              <span class="pill ${art.has_draft ? "pill-green" : "pill-amber"}">${art.has_draft ? `Draft: ${esc(art.draft_filename)}` : "Brief Only (No Draft in devlogs/drafts/ yet)"}</span>
+                              <span class="pill ${statusPillClass(art.status)}">${esc(formatStatusLabel(art.status))}</span>
+                              ${art.has_draft ? `<button type="button" class="btn btn-sm copy-devblog-draft-btn" data-copy-text="${esc(art.draft_markdown)}">Copy Draft</button>` : ""}
+                            </div>
+                          </div>
+                          ${art.notes ? `<div class="small" style="color:var(--amber);margin-bottom:10px;"><strong>Guardrail Note:</strong> ${esc(art.notes)}</div>` : ""}
+                          ${art.has_draft ? `
+                            <div style="margin-bottom:12px;">
+                              <div class="small muted" style="font-weight:600;margin-bottom:5px;">Draft Article (${esc(art.draft_rel_path)})</div>
+                              <div class="devlog-prose">${formatDevlogHtml(art.draft_markdown)}</div>
+                            </div>
+                          ` : `
+                            <div class="muted small" style="padding:10px 12px;border:1px dashed var(--border);border-radius:8px;background:#12151d;margin-bottom:12px;">
+                              Draft file not added to <code>devlogs/drafts/</code> yet. Showing the captured brief and asset checklist below.
+                            </div>
+                          `}
+                          ${art.brief_markdown ? `
+                            <div style="margin-bottom:12px;">
+                              <div class="small muted" style="font-weight:600;margin-bottom:5px;">Captured Brief</div>
+                              <div class="devlog-prose">${formatDevlogHtml(art.brief_markdown)}</div>
+                            </div>
+                          ` : ""}
+                          <div class="grid-2">
+                            <div>
+                              <div class="small muted" style="font-weight:600;margin-bottom:4px;">Visual Assets Ready (${(art.visual_assets_ready || []).length})</div>
+                              <ul class="small mono muted" style="padding-left:18px;margin:0;">
+                                ${(art.visual_assets_ready || []).map((v) => `<li>${esc(v)}</li>`).join("") || "<li>None listed</li>"}
+                              </ul>
+                            </div>
+                            <div>
+                              <div class="small muted" style="font-weight:600;margin-bottom:4px;">Visual Assets Needed (${(art.visual_assets_needed || []).length})</div>
+                              <ul class="small muted" style="padding-left:18px;margin:0;">
+                                ${(art.visual_assets_needed || []).map((v) => `<li>${esc(v)}</li>`).join("") || "<li>None</li>"}
+                              </ul>
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+                  ` : ""}
+                `;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+        ${unmatchedDrafts.length > 0 ? `
+          <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
+            <div class="small muted" style="font-weight:600;margin-bottom:6px;">Additional Drafts in devlogs/drafts/ (${unmatchedDrafts.length})</div>
+            ${unmatchedDrafts.map((ud) => `
+              <details class="devlog-details" style="margin-bottom:8px;">
+                <summary>${esc(ud.filename)} (${(ud.chars || 0).toLocaleString()} chars)</summary>
+                <div class="devlog-prose">${formatDevlogHtml(ud.markdown)}</div>
+              </details>
+            `).join("")}
+          </div>
+        ` : ""}
       </div>
 
       <div class="card">
@@ -2345,6 +2528,45 @@
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
         togglePreview(btn.getAttribute("data-preview-id"));
+      });
+    });
+
+    container.querySelectorAll(".devblog-win-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.devblogWindowFilter = btn.getAttribute("data-win") || "all";
+        renderMarketing();
+      });
+    });
+
+    const toggleDevblog = (did) => {
+      state.devblogPreviewId = state.devblogPreviewId === did ? null : did;
+      renderMarketing();
+    };
+
+    container.querySelectorAll(".devblog-backlog-row").forEach((tr) => {
+      tr.addEventListener("click", (e) => {
+        if (e.target.closest("button, a")) return;
+        toggleDevblog(tr.getAttribute("data-devblog-id"));
+      });
+    });
+
+    container.querySelectorAll(".devblog-preview-btn").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleDevblog(btn.getAttribute("data-devblog-id"));
+      });
+    });
+
+    container.querySelectorAll(".copy-devblog-draft-btn").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const copied = await copyTextToClipboard(btn.getAttribute("data-copy-text") || "");
+        if (copied) {
+          const prev = btn.textContent;
+          btn.textContent = "Copied!";
+          toast("Copied devblog draft");
+          setTimeout(() => { btn.textContent = prev; }, 1800);
+        }
       });
     });
   }
