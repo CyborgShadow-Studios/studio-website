@@ -786,7 +786,12 @@
 
   function normalizeComments(view) {
     const raw =
-      (view && (view.comments || view.unreplied_comments || view.engagement?.comments)) || [];
+      (view &&
+        (view.unreplied_first ||
+          view.comments ||
+          view.unreplied_comments ||
+          view.engagement?.comments)) ||
+      [];
     return raw.map((c) => {
       const cid = String(c.id || c.comment_id || "");
       const latest = getLatestCommandFor(cid, new Set(["MARK_REPLIED"]));
@@ -1472,10 +1477,26 @@
     const replied = comments.filter((c) => c.replied);
 
     const analytics = view.analytics || {};
-    const platforms = analytics.platforms || {};
+    const rawPlatforms = Array.isArray(view.platforms)
+      ? view.platforms
+      : Object.entries(analytics.platforms || {}).map(([name, m]) => ({ name, ...(m || {}) }));
     const sources = analytics.sources || {};
     const lastRefreshedMs = toMs(analytics.last_refreshed || view.generated_at);
     const manualAge = lastRefreshedMs ? formatRelativeAge(lastRefreshedMs) : "recent";
+
+    const totals = rawPlatforms.reduce(
+      (acc, p) => {
+        if (typeof p.views === "number") acc.views += p.views;
+        if (typeof p.downloads === "number") acc.downloads += p.downloads;
+        if (typeof p.wishlists === "number") acc.wishlists += p.wishlists;
+        if (typeof p.followers === "number") acc.followers += p.followers;
+        if (typeof p.likes === "number") acc.likes += p.likes;
+        if (typeof p.reposts === "number") acc.reposts += p.reposts;
+        if (typeof p.replies === "number") acc.replies += p.replies;
+        return acc;
+      },
+      { views: 0, downloads: 0, wishlists: 0, followers: 0, likes: 0, reposts: 0, replies: 0 }
+    );
 
     const queue = view.queue || view.calendar || [];
     const visibleQueue = state.showAllCalendar ? queue : queue.slice(0, 7);
@@ -1512,26 +1533,63 @@
       }
 
       <div class="section-head">
-        <h2>Social Pulse Metrics</h2>
+        <h2>Audience &amp; Reach Pulse</h2>
+        <span class="pill pill-muted">${rawPlatforms.length} Platforms</span>
+      </div>
+      <div class="metrics-grid-2" style="margin-bottom:10px;">
+        <div class="metric-card">
+          <strong class="small muted">Total Reach / Views</strong>
+          <div class="metric-num">${totals.views}</div>
+          <div class="small muted">Across Steam, itch, X, GJ, Threads, Patreon</div>
+        </div>
+        <div class="metric-card">
+          <strong class="small muted">Demo Downloads</strong>
+          <div class="metric-num">${totals.downloads}</div>
+          <div class="small muted">Steam WL: ${totals.wishlists} (Valve queue)</div>
+        </div>
+        <div class="metric-card">
+          <strong class="small muted">Audience / Followers</strong>
+          <div class="metric-num">${totals.followers}</div>
+          <div class="small muted">Bluesky + Game Jolt + socials</div>
+        </div>
+        <div class="metric-card">
+          <strong class="small muted">Engagement</strong>
+          <div class="metric-num">${totals.likes + totals.reposts + totals.replies}</div>
+          <div class="small muted">${totals.likes} likes · ${totals.reposts} reposts · ${totals.replies} replies</div>
+        </div>
       </div>
       <div class="metrics-grid-2">
-        ${Object.entries(platforms)
-          .map(([name, m]) => {
-            const srcRaw = String(m.source || sources[name] || "AWAITING_SYNC").toUpperCase();
-            let provPill = `<span class="pill pill-muted">Awaiting Sync</span>`;
-            if (srcRaw.includes("LIVE API")) {
-              provPill = `<span class="pill pill-green">Live API</span>`;
-            } else if (srcRaw.includes("SWEEP") || srcRaw.includes("MANUAL")) {
-              provPill = `<span class="pill pill-amber">Manual Sweep · ${esc(manualAge)}</span>`;
+        ${rawPlatforms
+          .map((m) => {
+            const name = m.name || "Platform";
+            const provMode = String((m.provenance && m.provenance.mode) || "").toLowerCase();
+            const provAge = toMs(m.provenance && m.provenance.verified_at)
+              ? formatRelativeAge(toMs(m.provenance.verified_at))
+              : manualAge;
+            const srcRaw = String(m.source || sources[name] || m.status || "").toUpperCase();
+            let provPill = `<span class="pill pill-muted">Manual · ${esc(provAge)}</span>`;
+            if (provMode === "live_api" || srcRaw.includes("LIVE_API") || srcRaw.includes("LIVE API")) {
+              provPill = `<span class="pill pill-green">Live API · ${esc(provAge)}</span>`;
+            } else if (provMode === "manual_sweep" || srcRaw.includes("SWEEP") || srcRaw.includes("MANUAL")) {
+              provPill = `<span class="pill pill-amber">Sweep · ${esc(provAge)}</span>`;
             }
             const mainVal =
               m.views != null
                 ? `${m.views} views`
+                : m.likes != null && m.likes > 0
+                ? `${m.likes} likes`
                 : m.followers != null
                 ? `${m.followers} followers`
                 : m.downloads != null
                 ? `${m.downloads} downloads`
-                : "—";
+                : "0";
+            const bits = [];
+            if (m.downloads != null) bits.push(`DL: ${m.downloads}`);
+            if (m.wishlists != null) bits.push(`WL: ${m.wishlists}`);
+            if (m.followers != null) bits.push(`Fol: ${m.followers}`);
+            if (m.likes != null) bits.push(`Likes: ${m.likes}`);
+            if (m.reposts != null) bits.push(`Reposts: ${m.reposts}`);
+            if (m.replies != null) bits.push(`Replies: ${m.replies}`);
             return `
               <div class="metric-card">
                 <div class="list-item-row">
@@ -1539,11 +1597,8 @@
                 </div>
                 ${provPill}
                 <div class="metric-num">${esc(mainVal)}</div>
-                <div class="small muted">
-                  ${m.downloads != null ? `DL: ${m.downloads}` : ""}
-                  ${m.wishlists != null ? ` · WL: ${m.wishlists}` : ""}
-                  ${m.likes != null ? ` · Likes: ${m.likes}` : ""}
-                </div>
+                <div class="small muted">${esc(bits.join(" · ") || "No metrics yet")}</div>
+                ${m.notes ? `<div class="small muted" style="margin-top:4px;opacity:.85;">${esc(m.notes)}</div>` : ""}
               </div>
             `;
           })
