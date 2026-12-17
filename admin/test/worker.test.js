@@ -89,7 +89,10 @@ test("the allowed user gets a session and can load the brain and data", async ()
   const page = await worker.fetch(req("/admin/", sess), env);
   assert.equal(page.status, 200);
   assert.equal(await page.text(), "asset:/admin/");
-  assert.match(page.headers.get("Content-Security-Policy"), /frame-ancestors 'none'/);
+  const csp = page.headers.get("Content-Security-Policy");
+  assert.match(csp, /frame-ancestors 'none'/);
+  assert.match(csp, /manifest-src 'self'/);
+  assert.match(csp, /worker-src 'self'/);
   const api = await worker.fetch(req("/admin/api/state", sess), env);
   const j = await api.json();
   assert.equal(j.base.agents[0].id, "a");

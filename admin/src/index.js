@@ -114,6 +114,8 @@ function secure(response, { html = false, cacheControl = "private, no-store" } =
       "img-src 'self' data:",
       "media-src 'self'",
       "connect-src 'self'",
+      "manifest-src 'self'",
+      "worker-src 'self'",
       "base-uri 'none'",
       "form-action 'self'",
       "frame-ancestors 'none'",

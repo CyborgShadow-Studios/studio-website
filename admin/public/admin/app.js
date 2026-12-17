@@ -1563,11 +1563,27 @@
     const scrollY = window.scrollY;
     state.dirtyTabs.delete(tabName);
 
-    if (tabName === "pulse") renderPulse();
-    else if (tabName === "review") renderReview();
-    else if (tabName === "world") renderWorld();
-    else if (tabName === "socials") renderSocials();
-    else if (tabName === "qa") renderQa();
+    try {
+      if (tabName === "pulse") renderPulse();
+      else if (tabName === "review") renderReview();
+      else if (tabName === "world") renderWorld();
+      else if (tabName === "socials") renderSocials();
+      else if (tabName === "qa") renderQa();
+    } catch (err) {
+      console.error(`[Director] Failed to render tab "${tabName}":`, err);
+      const panel = $(`#tab-${tabName}`);
+      if (panel) {
+        const msg = err && err.message ? err.message : String(err);
+        panel.innerHTML = `
+          <div class="card" role="alert" style="border-color: var(--red, #e05252);">
+            <h3 style="margin:0 0 6px;">Something went wrong loading ${esc(tabName)}</h3>
+            <p class="small muted mono" style="margin:0 0 12px;word-break:break-word;">${esc(msg)}</p>
+            <button type="button" class="btn btn-sm" id="tab-err-reload">Reload portal</button>
+          </div>
+        `;
+        panel.querySelector("#tab-err-reload")?.addEventListener("click", () => location.reload());
+      }
+    }
 
     applyPendingScrollHighlight();
 
@@ -1648,6 +1664,14 @@
     if (light === "red") return "pill-red";
     if (light === "muted") return "pill-muted";
     return "pill-amber";
+  }
+
+  function priorityPillClass(priority) {
+    const p = String(priority || "").trim().toUpperCase();
+    if (p === "P0" || p === "CRITICAL" || p === "BLOCKER") return "pill-red";
+    if (p === "P1" || p === "HIGH") return "pill-amber";
+    if (p === "P2" || p === "MEDIUM") return "pill-blue";
+    return "pill-muted";
   }
 
   function playtestLabel(status) {
