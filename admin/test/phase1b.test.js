@@ -604,3 +604,95 @@ test("POST /admin/api/commands accepts log_playtest, resolve_prd_decision, and u
     globalThis.caches = prevCaches;
   }
 });
+
+test("POST /admin/api/commands accepts pin_comment with normalized { x, y, note } payload and validates bounds", async () => {
+  const prevFetch = globalThis.fetch;
+  const prevCaches = globalThis.caches;
+  const cmdPath = currentMonthPath();
+  let savedRecord = null;
+  const deletedUrls = [];
+
+  globalThis.caches = {
+    default: {
+      match: async () => undefined,
+      put: async () => {},
+      delete: async (req) => {
+        deletedUrls.push(req.url);
+        return true;
+      },
+    },
+  };
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith(`/contents/${cmdPath}`)) {
+      if (!init?.method || init.method === "GET") {
+        return new Response("Not Found", { status: 404 });
+      }
+      if (init.method === "PUT") {
+        const body = JSON.parse(init.body);
+        const line = Buffer.from(body.content, "base64").toString("utf8").trim().split("\n").pop();
+        savedRecord = JSON.parse(line);
+        return Response.json({ content: { name: cmdPath } }, { status: 200 });
+      }
+    }
+    throw new Error("unexpected fetch " + url);
+  };
+
+  try {
+    const headers = await authedHeaders({ "Content-Type": "application/json", Origin: "https://cyborgshadow.com" });
+
+    // Reject out-of-bounds or empty-note pin_comment payloads
+    for (const badPayload of [
+      { x: 1.5, y: 0.5, note: "bad x" },
+      { x: 0.42, y: -0.1, note: "bad y" },
+      { x: 0.42, y: 0.68, note: "   " },
+    ]) {
+      const badRes = await worker.fetch(
+        new Request("https://cyborgshadow.com/admin/api/commands", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            command_id: "cmd-pin-bad",
+            type: "pin_comment",
+            target_id: "asset:Studio/canon/story_art/game1/story_intro1.png",
+            target_version: "v1",
+            payload: badPayload,
+          }),
+        }),
+        env
+      );
+      assert.equal(badRes.status, 400);
+    }
+
+    const res = await worker.fetch(
+      new Request("https://cyborgshadow.com/admin/api/commands", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          command_id: "cmd-pin-1",
+          type: "pin_comment",
+          target_id: "asset:Studio/canon/story_art/game1/story_intro1.png",
+          target_version: "v1",
+          payload: { x: 0.4215, y: 0.6803, note: "Brighten the carbide lamp rim light here" },
+        }),
+      }),
+      env
+    );
+    assert.equal(res.status, 200);
+    const j = await res.json();
+    assert.equal(j.ok, true);
+    assert.equal(j.synced, "github");
+    assert.equal(j.command_id, "cmd-pin-1");
+    assert.equal(savedRecord.type, "pin_comment");
+    assert.equal(savedRecord.target_id, "asset:Studio/canon/story_art/game1/story_intro1.png");
+    assert.deepEqual(savedRecord.payload, {
+      x: 0.4215,
+      y: 0.6803,
+      note: "Brighten the carbide lamp rim light here",
+    });
+    assert.ok(deletedUrls.includes("https://cyborgshadow.com/admin/api/views/review"));
+    assert.ok(deletedUrls.includes("https://cyborgshadow.com/admin/api/views/world"));
+  } finally {
+    globalThis.fetch = prevFetch;
+    globalThis.caches = prevCaches;
+  }
+});

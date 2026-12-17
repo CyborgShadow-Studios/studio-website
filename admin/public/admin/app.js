@@ -753,6 +753,10 @@
         updateOutboxBanner();
         updateNavBadges();
         renderTabIfSafe(state.tab);
+        if (state.modal && state.modal.kind === "lightbox") {
+          renderLightboxPins();
+          renderLightboxFooter();
+        }
       }
     } catch {
       // Offline or unreachable
@@ -850,7 +854,10 @@
         spoiler_class: String(
           it.spoiler_class || (it.is_spoiler ? "Internal" : "Window A")
         ),
+        asset_id: String(it.asset_id || ""),
         thumb_url: String(it.thumb_url || it.thumb || ""),
+        full_url: String(it.full_url || it.thumb_url || it.thumb || ""),
+        pins: Array.isArray(it.pins) ? it.pins : [],
         slug: sanitizeSlug(it.slug || (targetLow === "devblog" ? targetId : "")),
         status,
         note,
@@ -1879,6 +1886,49 @@
     `;
   }
 
+  function getPinsForAsset({ targetId, pinTargetId = "", altTargetIds = [], basePins = [] } = {}) {
+    const keys = new Set(
+      [targetId, pinTargetId, ...(Array.isArray(altTargetIds) ? altTargetIds : [])]
+        .map((k) => String(k || "").trim())
+        .filter(Boolean)
+    );
+    const byId = new Map();
+    for (const p of Array.isArray(basePins) ? basePins : []) {
+      if (!p || typeof p.x !== "number" || typeof p.y !== "number") continue;
+      const pid = String(p.id || `${p.x}:${p.y}:${p.ts || ""}`);
+      byId.set(pid, {
+        id: pid,
+        x: Math.max(0, Math.min(1, Number(p.x))),
+        y: Math.max(0, Math.min(1, Number(p.y))),
+        note: String(p.note || "").trim(),
+        ts: String(p.ts || ""),
+        actor: String(p.actor || "brandon"),
+        sync_state: null,
+      });
+    }
+    for (const cmd of getAllCommandsChronological()) {
+      if (cmd.type !== "pin_comment") continue;
+      if (!keys.has(String(cmd.target_id || "").trim())) continue;
+      const p = cmd.payload || {};
+      const nx = Number(p.x);
+      const ny = Number(p.y);
+      const note = String(p.note || "").trim();
+      if (!Number.isFinite(nx) || !Number.isFinite(ny) || !note) continue;
+      const pid = String(cmd.command_id || "");
+      const existing = byId.get(pid);
+      byId.set(pid, {
+        id: pid,
+        x: Math.max(0, Math.min(1, nx)),
+        y: Math.max(0, Math.min(1, ny)),
+        note,
+        ts: String(cmd.created_at || existing?.ts || ""),
+        actor: String(cmd.actor || existing?.actor || "brandon"),
+        sync_state: cmd.sync_state || existing?.sync_state || null,
+      });
+    }
+    return Array.from(byId.values()).sort((a, b) => toMs(a.ts) - toMs(b.ts));
+  }
+
   function renderReviewCardHtml(item) {
     const isApproved = item.status === "approved" || item.status === "locked_canon";
     const isNeedsEdit = item.status === "needs_edit" || item.status === "flag_violation";
@@ -1892,6 +1942,12 @@
       item.spoiler_class === "Internal" || item.is_spoiler
         ? `<span class="pill pill-red">Internal</span>`
         : `<span class="pill pill-blue">${esc(item.spoiler_class || "Window A")}</span>`;
+    const itemPins = getPinsForAsset({
+      targetId: item.target_id,
+      pinTargetId: item.asset_id,
+      altTargetIds: [item.id, item.asset_id],
+      basePins: item.pins,
+    });
 
     const isFeedbackOpen = state.openFeedbackIds.has(item.target_id);
     const draftText = getDraft(item.target_id);
@@ -1920,6 +1976,7 @@
             ${spoilerPill}
             <span class="pill pill-muted">${esc(item.provenance)}</span>
             ${statusPill}
+            ${itemPins.length ? `<span class="pill pill-amber">📌 ${itemPins.length}</span>` : ""}
             ${renderSyncStatusBadge(item.sync_state)}
           </div>
           <div>
@@ -1986,6 +2043,13 @@
                 : st === "flag_violation" || st === "needs_edit"
                 ? `<span class="pill pill-red">Flagged</span>`
                 : `<span class="pill pill-muted">Scene ${idx + 1}</span>`;
+            const scAssetId = sc.asset_id || (sc.id ? `asset:Studio/canon/story_art/game1/${sc.id}.png` : "");
+            const scPins = getPinsForAsset({
+              targetId: tid,
+              pinTargetId: scAssetId,
+              altTargetIds: [sc.id, scAssetId],
+              basePins: sc.pins,
+            });
             return `
               <button type="button" class="scene-card" data-inspect-world-scene="${esc(tid)}">
                 <div class="scene-card-img-wrap">
@@ -1995,6 +2059,7 @@
                 <div class="scene-card-meta">
                   <div class="pill-row">
                     ${badge}
+                    ${scPins.length ? `<span class="pill pill-amber">📌 ${scPins.length}</span>` : ""}
                     ${latest ? renderSyncStatusBadge(latest.sync_state) : ""}
                   </div>
                   <strong style="font-size:13px;">${esc(sc.title || sc.filename || `Scene ${idx + 1}`)}</strong>
@@ -2879,10 +2944,36 @@
     `;
   }
 
-  /* ---- Full-Screen Pinch/Zoom Lightbox, Reader & Character Stage Inspector ---- */
+  /* ---- Full-Screen Pinch/Zoom Spatial Asset Inspector, Reader & Character Stage Inspector ---- */
 
-  const lbTransform = { scale: 1, tx: 0, ty: 0, pointers: new Map(), startDist: 0, startScale: 1, lastTap: 0 };
-  const castTransform = { scale: 1, tx: 0, ty: 0, pointers: new Map(), startDist: 0, startScale: 1, lastTap: 0 };
+  const lbTransform = {
+    scale: 1,
+    tx: 0,
+    ty: 0,
+    naturalW: 0,
+    naturalH: 0,
+    fitScale: 1,
+    mode: "fit",
+    pointers: new Map(),
+    startDist: 0,
+    startScale: 1,
+    pinchImgPt: { x: 0, y: 0 },
+    maxMove: 0,
+    hadMultiTouch: false,
+    lastTap: 0,
+  };
+  const castTransform = {
+    scale: 1,
+    tx: 0,
+    ty: 0,
+    pointers: new Map(),
+    startDist: 0,
+    startScale: 1,
+    maxMove: 0,
+    hadMultiTouch: false,
+    lastTap: 0,
+    onTap: null,
+  };
 
   function applyZoomTransform(tr, imgEl, resetBtnEl) {
     if (imgEl) {
@@ -2901,12 +2992,104 @@
     applyZoomTransform(tr, imgEl, resetBtnEl);
   }
 
+  function clampLightboxScale(s) {
+    const minS = Math.min(0.15, (lbTransform.fitScale || 0.25) * 0.5);
+    return Math.min(5, Math.max(minS, s));
+  }
+
+  function updateLightboxToolbarUi() {
+    const pctEl = $("#lb-zoom-pct");
+    if (pctEl) pctEl.textContent = `${Math.round(lbTransform.scale * 100)}%`;
+
+    const isFit = lbTransform.mode === "fit";
+    const fitBtn = $("#lb-zoom-fit");
+    const b1x = $("#lb-zoom-1x");
+    const b2x = $("#lb-zoom-2x");
+    const b3x = $("#lb-zoom-3x");
+    if (fitBtn) fitBtn.classList.toggle("is-active", isFit);
+    if (b1x) b1x.classList.toggle("is-active", !isFit && Math.abs(lbTransform.scale - 1) < 0.02);
+    if (b2x) b2x.classList.toggle("is-active", !isFit && Math.abs(lbTransform.scale - 2) < 0.02);
+    if (b3x) b3x.classList.toggle("is-active", !isFit && Math.abs(lbTransform.scale - 3) < 0.02);
+
+    const pinBtn = $("#lb-pin-mode-btn");
+    const pinMode = Boolean(state.modal?.kind === "lightbox" && state.modal.pinMode);
+    if (pinBtn) {
+      pinBtn.classList.toggle("is-active", pinMode);
+      pinBtn.setAttribute("aria-pressed", pinMode ? "true" : "false");
+    }
+    const canvas = $("#lightbox-canvas");
+    if (canvas) canvas.classList.toggle("is-pin-mode", pinMode);
+  }
+
   function applyLightboxTransform() {
-    applyZoomTransform(lbTransform, $("#lightbox-img"), $("#lightbox-zoom-reset"));
+    const canvas = $("#lightbox-canvas");
+    if (canvas) {
+      canvas.style.transform = `translate3d(${lbTransform.tx}px, ${lbTransform.ty}px, 0) scale(${lbTransform.scale})`;
+      canvas.style.setProperty("--lb-inv-scale", String(1 / (lbTransform.scale || 1)));
+    }
+    updateLightboxToolbarUi();
+  }
+
+  function centerLightboxAtScale(nextScale, mode = "custom") {
+    const stage = $("#lightbox-stage");
+    const sw = stage?.clientWidth || window.innerWidth;
+    const sh = stage?.clientHeight || Math.max(240, window.innerHeight - 200);
+    const nw = lbTransform.naturalW || sw;
+    const nh = lbTransform.naturalH || sh;
+    lbTransform.scale = clampLightboxScale(nextScale);
+    lbTransform.mode = mode;
+    lbTransform.tx = (sw - nw * lbTransform.scale) / 2;
+    lbTransform.ty = (sh - nh * lbTransform.scale) / 2;
+    applyLightboxTransform();
+  }
+
+  function fitLightboxToStage() {
+    const stage = $("#lightbox-stage");
+    const sw = stage?.clientWidth || window.innerWidth;
+    const sh = stage?.clientHeight || Math.max(240, window.innerHeight - 200);
+    const nw = lbTransform.naturalW || sw;
+    const nh = lbTransform.naturalH || sh;
+    const pad = 16;
+    const fit = Math.min(Math.max(64, sw - pad) / nw, Math.max(64, sh - pad) / nh);
+    lbTransform.fitScale = Math.max(0.1, Math.min(2, fit));
+    centerLightboxAtScale(lbTransform.fitScale, "fit");
+  }
+
+  function zoomLightboxAtPoint(nextScale, cx, cy) {
+    const clamped = clampLightboxScale(nextScale);
+    const oldScale = lbTransform.scale || 1;
+    const ix = (cx - lbTransform.tx) / oldScale;
+    const iy = (cy - lbTransform.ty) / oldScale;
+    lbTransform.scale = clamped;
+    lbTransform.mode = "custom";
+    lbTransform.tx = cx - ix * clamped;
+    lbTransform.ty = cy - iy * clamped;
+    applyLightboxTransform();
+  }
+
+  function zoomLightboxByFactor(factor) {
+    const stage = $("#lightbox-stage");
+    const sw = stage?.clientWidth || window.innerWidth;
+    const sh = stage?.clientHeight || 400;
+    zoomLightboxAtPoint(lbTransform.scale * factor, sw / 2, sh / 2);
+  }
+
+  function focusLightboxOnPin(pin) {
+    if (!pin || !lbTransform.naturalW || !lbTransform.naturalH) return;
+    const stage = $("#lightbox-stage");
+    const sw = stage?.clientWidth || window.innerWidth;
+    const sh = stage?.clientHeight || 400;
+    const targetScale = lbTransform.scale < 1 ? 1 : lbTransform.scale;
+    lbTransform.scale = clampLightboxScale(targetScale);
+    lbTransform.mode = Math.abs(lbTransform.scale - 1) < 0.02 ? "1x" : "custom";
+    lbTransform.tx = sw / 2 - pin.x * lbTransform.naturalW * lbTransform.scale;
+    lbTransform.ty = sh / 2 - pin.y * lbTransform.naturalH * lbTransform.scale;
+    applyLightboxTransform();
   }
 
   function resetLightboxTransform() {
-    resetZoomTransform(lbTransform, $("#lightbox-img"), $("#lightbox-zoom-reset"));
+    lbTransform.pointers.clear();
+    fitLightboxToStage();
   }
 
   function resetCastZoomTransform() {
@@ -2919,19 +3102,13 @@
     const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
     stageEl.addEventListener("pointerdown", (e) => {
-      stageEl.setPointerCapture(e.pointerId);
-      tr.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      try { stageEl.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      tr.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY });
       if (tr.pointers.size === 1) {
-        const now = Date.now();
-        if (now - tr.lastTap < 280) {
-          if (tr.scale > 1.2) resetZoomTransform(tr, getImgEl(), getResetBtnEl());
-          else {
-            tr.scale = 2.2;
-            applyZoomTransform(tr, getImgEl(), getResetBtnEl());
-          }
-        }
-        tr.lastTap = now;
+        tr.maxMove = 0;
+        tr.hadMultiTouch = false;
       } else if (tr.pointers.size === 2) {
+        tr.hadMultiTouch = true;
         const pts = Array.from(tr.pointers.values());
         tr.startDist = dist(pts[0], pts[1]) || 1;
         tr.startScale = tr.scale;
@@ -2941,8 +3118,9 @@
     stageEl.addEventListener("pointermove", (e) => {
       if (!tr.pointers.has(e.pointerId)) return;
       const prev = tr.pointers.get(e.pointerId);
-      const next = { x: e.clientX, y: e.clientY };
+      const next = { x: e.clientX, y: e.clientY, startX: prev.startX, startY: prev.startY };
       tr.pointers.set(e.pointerId, next);
+      tr.maxMove = Math.max(tr.maxMove || 0, Math.hypot(next.x - prev.startX, next.y - prev.startY));
 
       if (tr.pointers.size === 1 && tr.scale > 1) {
         tr.tx += next.x - prev.x;
@@ -2962,7 +3140,23 @@
     });
 
     const endPtr = (e) => {
+      const wasSingle = tr.pointers.size === 1 && !tr.hadMultiTouch;
       tr.pointers.delete(e.pointerId);
+      if (e.type === "pointerup" && wasSingle && (tr.maxMove || 0) < 6) {
+        if (typeof tr.onTap === "function" && tr.scale <= 1.05 && e.target.closest("#cast-zoom-img")) {
+          tr.onTap();
+          return;
+        }
+        const now = Date.now();
+        if (now - tr.lastTap < 280) {
+          if (tr.scale > 1.2) resetZoomTransform(tr, getImgEl(), getResetBtnEl());
+          else {
+            tr.scale = 2.2;
+            applyZoomTransform(tr, getImgEl(), getResetBtnEl());
+          }
+        }
+        tr.lastTap = now;
+      }
     };
     stageEl.addEventListener("pointerup", endPtr);
     stageEl.addEventListener("pointercancel", endPtr);
@@ -2978,6 +3172,128 @@
           tr.ty = 0;
         }
         applyZoomTransform(tr, getImgEl(), getResetBtnEl());
+      },
+      { passive: false }
+    );
+  }
+
+  function bindLightboxGestures(stageEl) {
+    if (!stageEl || stageEl.dataset.lbBound === "1") return;
+    stageEl.dataset.lbBound = "1";
+    const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+    stageEl.addEventListener("pointerdown", (e) => {
+      if (e.target.closest(".spatial-pin, .pin-popover")) return;
+      try { stageEl.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      lbTransform.pointers.set(e.pointerId, {
+        x: e.clientX,
+        y: e.clientY,
+        startX: e.clientX,
+        startY: e.clientY,
+      });
+      if (lbTransform.pointers.size === 1) {
+        lbTransform.maxMove = 0;
+        lbTransform.hadMultiTouch = false;
+      } else if (lbTransform.pointers.size === 2) {
+        lbTransform.hadMultiTouch = true;
+        const pts = Array.from(lbTransform.pointers.values());
+        lbTransform.startDist = dist(pts[0], pts[1]) || 1;
+        lbTransform.startScale = lbTransform.scale || 1;
+        const rect = stageEl.getBoundingClientRect();
+        const midX = (pts[0].x + pts[1].x) / 2 - rect.left;
+        const midY = (pts[0].y + pts[1].y) / 2 - rect.top;
+        lbTransform.pinchImgPt = {
+          x: (midX - lbTransform.tx) / lbTransform.scale,
+          y: (midY - lbTransform.ty) / lbTransform.scale,
+        };
+      }
+    });
+
+    stageEl.addEventListener("pointermove", (e) => {
+      if (!lbTransform.pointers.has(e.pointerId)) return;
+      const prev = lbTransform.pointers.get(e.pointerId);
+      const next = { x: e.clientX, y: e.clientY, startX: prev.startX, startY: prev.startY };
+      lbTransform.pointers.set(e.pointerId, next);
+      const moveFromStart = Math.hypot(next.x - prev.startX, next.y - prev.startY);
+      lbTransform.maxMove = Math.max(lbTransform.maxMove, moveFromStart);
+
+      if (lbTransform.pointers.size === 1 && !lbTransform.hadMultiTouch) {
+        if (lbTransform.maxMove >= 6) {
+          const canvas = $("#lightbox-canvas");
+          if (canvas) canvas.classList.add("is-panning");
+          lbTransform.tx += next.x - prev.x;
+          lbTransform.ty += next.y - prev.y;
+          applyLightboxTransform();
+        }
+      } else if (lbTransform.pointers.size === 2) {
+        const pts = Array.from(lbTransform.pointers.values());
+        const d = dist(pts[0], pts[1]);
+        const ratio = d / (lbTransform.startDist || 1);
+        const newScale = clampLightboxScale(lbTransform.startScale * ratio);
+        const rect = stageEl.getBoundingClientRect();
+        const curMidX = (pts[0].x + pts[1].x) / 2 - rect.left;
+        const curMidY = (pts[0].y + pts[1].y) / 2 - rect.top;
+        lbTransform.scale = newScale;
+        lbTransform.mode = "custom";
+        lbTransform.tx = curMidX - lbTransform.pinchImgPt.x * newScale;
+        lbTransform.ty = curMidY - lbTransform.pinchImgPt.y * newScale;
+        applyLightboxTransform();
+      }
+    });
+
+    const endPtr = (e) => {
+      const canvas = $("#lightbox-canvas");
+      if (canvas) canvas.classList.remove("is-panning");
+      const wasSingle = lbTransform.pointers.size === 1 && !lbTransform.hadMultiTouch;
+      lbTransform.pointers.delete(e.pointerId);
+
+      if (e.type !== "pointerup" || !wasSingle || lbTransform.maxMove >= 6) return;
+      if (e.target.closest(".spatial-pin, .pin-popover")) return;
+      if (!state.modal || state.modal.kind !== "lightbox") return;
+
+      if (state.modal.pinMode) {
+        const cRect = canvas ? canvas.getBoundingClientRect() : null;
+        if (!cRect || cRect.width <= 0 || cRect.height <= 0) return;
+        if (
+          e.clientX < cRect.left ||
+          e.clientX > cRect.right ||
+          e.clientY < cRect.top ||
+          e.clientY > cRect.bottom
+        ) {
+          return;
+        }
+        const x = Number(Math.min(1, Math.max(0, (e.clientX - cRect.left) / cRect.width)).toFixed(4));
+        const y = Number(Math.min(1, Math.max(0, (e.clientY - cRect.top) / cRect.height)).toFixed(4));
+        state.modal.draftPin = { x, y, note: state.modal.draftPin?.note || "" };
+        state.modal.selectedPinId = null;
+        renderLightboxPins();
+        renderPinPopover();
+        const noteInput = $("#lb-pin-note-input");
+        if (noteInput) noteInput.focus();
+      } else {
+        const now = Date.now();
+        if (now - lbTransform.lastTap < 280) {
+          if (lbTransform.mode === "fit") {
+            const rect = stageEl.getBoundingClientRect();
+            zoomLightboxAtPoint(Math.max(1, lbTransform.fitScale * 2), e.clientX - rect.left, e.clientY - rect.top);
+          } else {
+            fitLightboxToStage();
+          }
+        }
+        lbTransform.lastTap = now;
+      }
+    };
+    stageEl.addEventListener("pointerup", endPtr);
+    stageEl.addEventListener("pointercancel", endPtr);
+
+    stageEl.addEventListener(
+      "wheel",
+      (e) => {
+        if (e.target.closest(".pin-popover")) return;
+        e.preventDefault();
+        const rect = stageEl.getBoundingClientRect();
+        const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+        zoomLightboxAtPoint(lbTransform.scale * factor, e.clientX - rect.left, e.clientY - rect.top);
       },
       { passive: false }
     );
@@ -3141,22 +3457,37 @@
       const imgUrl = stageData.image_url || stageData.thumb_url || "";
       const pillTone = stState.tone === "green" ? "pill-green" : stState.tone === "amber" ? "pill-amber" : "pill-muted";
 
+      const stagePins = getPinsForAsset({
+        targetId: stState.targetId,
+        pinTargetId: stageData.asset_id || stState.targetId,
+        altTargetIds: [stageData.asset_id],
+        basePins: stageData.pins,
+      });
+
       const infoContent =
         stageKey === "s1"
           ? `
-            <div class="pill-row">
-              <span class="pill ${pillTone}">${esc(stState.label)}</span>
-              <span class="small muted">${esc(stageData.title || "Stage 1 · A-Pose Concept")}</span>
-              ${stState.cmd ? renderSyncStatusBadge(stState.cmd.sync_state) : ""}
+            <div class="list-item-row">
+              <div class="pill-row">
+                <span class="pill ${pillTone}">${esc(stState.label)}</span>
+                <span class="small muted">${esc(stageData.title || "Stage 1 · A-Pose Concept")}</span>
+                ${stagePins.length ? `<span class="pill pill-amber">📌 ${stagePins.length}</span>` : ""}
+                ${stState.cmd ? renderSyncStatusBadge(stState.cmd.sync_state) : ""}
+              </div>
+              ${imgUrl ? `<button type="button" class="btn btn-sm btn-amber" data-inspect-cast-stage="${esc(stageKey)}">Inspect &amp; Pin</button>` : ""}
             </div>
             ${stageData.note ? `<div class="small muted">${esc(stageData.note)}</div>` : ""}
             ${stState.note ? `<div class="small" style="color:var(--amber-bright);">Your Note: ${esc(stState.note)}</div>` : ""}
           `
           : `
-            <div class="pill-row">
-              <span class="pill ${pillTone}">${esc(stState.label)}</span>
-              <span class="small muted">${esc(stageData.title || "Stage 2 · 3D Model Base")}</span>
-              ${stState.cmd ? renderSyncStatusBadge(stState.cmd.sync_state) : ""}
+            <div class="list-item-row">
+              <div class="pill-row">
+                <span class="pill ${pillTone}">${esc(stState.label)}</span>
+                <span class="small muted">${esc(stageData.title || "Stage 2 · 3D Model Base")}</span>
+                ${stagePins.length ? `<span class="pill pill-amber">📌 ${stagePins.length}</span>` : ""}
+                ${stState.cmd ? renderSyncStatusBadge(stState.cmd.sync_state) : ""}
+              </div>
+              ${imgUrl ? `<button type="button" class="btn btn-sm btn-amber" data-inspect-cast-stage="${esc(stageKey)}">Inspect &amp; Pin</button>` : ""}
             </div>
             <div class="spec-strip">
               <div class="spec-cell">
@@ -3183,7 +3514,7 @@
         <div class="lightbox-stage" id="cast-zoom-stage">
           ${
             imgUrl
-              ? `<img id="cast-zoom-img" class="lightbox-img" src="${esc(imgUrl)}" alt="${esc(ch.name)} ${esc(stageKey.toUpperCase())}" draggable="false" />`
+              ? `<img id="cast-zoom-img" class="lightbox-img" src="${esc(imgUrl)}" alt="${esc(ch.name)} ${esc(stageKey.toUpperCase())}" draggable="false" style="cursor:zoom-in;" />`
               : `<div class="review-thumb-fallback">
                    <span class="pill pill-amber">${esc(stageKey.toUpperCase())}</span>
                    <strong>No turnaround image emitted yet</strong>
@@ -3196,12 +3527,15 @@
 
       resetCastZoomTransform();
       if (imgUrl) {
+        castTransform.onTap = () => openCastStageInLightbox(ch, stageKey);
         bindPinchZoomGestures(
           $("#cast-zoom-stage"),
           () => $("#cast-zoom-img"),
           () => $("#cast-zoom-reset"),
           castTransform
         );
+      } else {
+        castTransform.onTap = null;
       }
     } else {
       const rigBonesLabel = stages.s3.rig_bones != null ? `${stages.s3.rig_bones} bones` : "Rig pending";
@@ -3345,39 +3679,260 @@
     `;
   }
 
-  function openLightboxModal({ targetId, targetType = "asset", title, subtitle, thumbUrl, spoilerClass }) {
+  function openCastStageInLightbox(ch, stageKey) {
+    if (!ch) return;
+    const stages = getCastStages(ch);
+    const stageData = stages[stageKey];
+    if (!stageData) return;
+    const imgUrl = stageData.image_url || stageData.thumb_url || "";
+    if (!imgUrl) return;
+    const targetId = `cast:${ch.id}:${stageKey}`;
+    const altIds = [stageData.asset_id, targetId];
+    if (stageKey === "s1") {
+      altIds.push(`asset:Studio/canon/folks/${ch.id}/${ch.id}_apose_concept.png`);
+    }
+    openLightboxModal({
+      targetId,
+      pinTargetId: stageData.asset_id || targetId,
+      altTargetIds: altIds.filter(Boolean),
+      targetType: "character_stage",
+      title: `${ch.name || ch.id} · ${stageKey.toUpperCase()}`,
+      subtitle: `${stageData.title || stageKey.toUpperCase()}${ch.role ? ` · ${ch.role}` : ""}`,
+      fullUrl: imgUrl,
+      thumbUrl: stageData.thumb_url || imgUrl,
+      spoilerClass: ch.spoiler_safe === false ? "Internal" : "Window A",
+      basePins: Array.isArray(stageData.pins) ? stageData.pins : [],
+      returnToCast: { charId: ch.id, stage: stageKey },
+    });
+  }
+
+  function getActiveLightboxPins() {
+    if (!state.modal || state.modal.kind !== "lightbox") return [];
+    return getPinsForAsset({
+      targetId: state.modal.targetId,
+      pinTargetId: state.modal.pinTargetId,
+      altTargetIds: state.modal.altTargetIds,
+      basePins: state.modal.basePins,
+    });
+  }
+
+  function renderLightboxPins() {
+    const layer = $("#lightbox-pins-layer");
+    if (!layer || !state.modal || state.modal.kind !== "lightbox") return;
+    const pins = getActiveLightboxPins();
+    const selId = state.modal.selectedPinId;
+    const draft = state.modal.draftPin;
+
+    const markersHtml = pins
+      .map((pin, idx) => {
+        const isSelected = selId === pin.id;
+        return `
+          <button
+            type="button"
+            class="spatial-pin ${isSelected ? "is-selected" : ""}"
+            data-select-pin="${esc(pin.id)}"
+            style="left:${(pin.x * 100).toFixed(4)}%;top:${(pin.y * 100).toFixed(4)}%;"
+            title="Pin #${idx + 1}: ${esc(pin.note)}"
+            aria-label="Pin ${idx + 1}: ${esc(pin.note)}"
+          >${idx + 1}</button>
+        `;
+      })
+      .join("");
+
+    const draftHtml = draft
+      ? `<span
+           class="spatial-pin is-draft"
+           style="left:${(draft.x * 100).toFixed(4)}%;top:${(draft.y * 100).toFixed(4)}%;"
+           aria-hidden="true"
+         >${pins.length + 1}</span>`
+      : "";
+
+    layer.innerHTML = markersHtml + draftHtml;
+  }
+
+  function renderPinPopover() {
+    const pop = $("#lb-pin-popover");
+    if (!pop) return;
+    if (!state.modal || state.modal.kind !== "lightbox" || !state.modal.draftPin) {
+      pop.classList.add("hidden");
+      pop.innerHTML = "";
+      return;
+    }
+    const pins = getActiveLightboxPins();
+    const draft = state.modal.draftPin;
+    const nextNum = pins.length + 1;
+    const pctX = Math.round(draft.x * 100);
+    const pctY = Math.round(draft.y * 100);
+
+    pop.innerHTML = `
+      <form id="lb-pin-form" class="pin-popover-form">
+        <div class="pin-popover-head">
+          <strong>Pin #${nextNum} at (${pctX}%, ${pctY}%)</strong>
+          <button type="button" class="btn btn-ghost btn-sm" id="lb-pin-cancel-btn">Cancel</button>
+        </div>
+        <input
+          type="text"
+          id="lb-pin-note-input"
+          placeholder="What should we change right here?"
+          value="${esc(draft.note || "")}"
+          autocomplete="off"
+        />
+        <div class="btn-row">
+          <button type="submit" class="btn btn-sm btn-amber" id="lb-pin-save-btn" style="flex:1;">Save Pin</button>
+        </div>
+      </form>
+    `;
+    pop.classList.remove("hidden");
+  }
+
+  function openLightboxModal({
+    targetId,
+    pinTargetId = "",
+    altTargetIds = [],
+    targetType = "asset",
+    title,
+    subtitle,
+    fullUrl = "",
+    thumbUrl = "",
+    spoilerClass,
+    basePins = [],
+    returnToCast = null,
+  }) {
+    const resolvedUrl = fullUrl || thumbUrl || "";
+    const existingPins = getPinsForAsset({
+      targetId,
+      pinTargetId: pinTargetId || targetId,
+      altTargetIds,
+      basePins,
+    });
     state.modal = {
       kind: "lightbox",
       targetId,
+      pinTargetId: pinTargetId || targetId,
+      altTargetIds: Array.isArray(altTargetIds) ? altTargetIds : [],
       targetType,
       title,
       subtitle,
       spoilerClass,
+      basePins: Array.isArray(basePins) ? basePins : [],
       feedbackOpen: false,
+      pinMode: true,
+      draftPin: null,
+      selectedPinId: existingPins.length ? existingPins[existingPins.length - 1].id : null,
+      pinsTrayOpen: existingPins.length > 0,
+      returnToCast,
     };
-    resetLightboxTransform();
 
     $("#lightbox-title").textContent = title || "Inspect Asset";
     $("#lightbox-meta").innerHTML = `
       ${spoilerClass ? `<span class="pill ${spoilerClass === "Internal" ? "pill-red" : "pill-blue"}">${esc(spoilerClass)}</span>` : ""}
+      <span class="pill pill-muted mono" id="lightbox-dims">Loading…</span>
       ${subtitle ? `<span>${esc(subtitle)}</span>` : ""}
     `;
+
+    lbTransform.naturalW = 0;
+    lbTransform.naturalH = 0;
+    lbTransform.fitScale = 1;
+    lbTransform.scale = 1;
+    lbTransform.tx = 0;
+    lbTransform.ty = 0;
+    lbTransform.mode = "fit";
+    lbTransform.pointers.clear();
+
+    const canvas = $("#lightbox-canvas");
+    if (canvas) {
+      canvas.style.opacity = "0";
+      canvas.style.width = "";
+      canvas.style.height = "";
+    }
+
     const img = $("#lightbox-img");
-    img.src = thumbUrl || "";
+    const handleImgLoaded = () => {
+      if (!state.modal || state.modal.kind !== "lightbox") return;
+      const nw = img.naturalWidth || 0;
+      const nh = img.naturalHeight || 0;
+      if (!nw || !nh) return;
+      lbTransform.naturalW = nw;
+      lbTransform.naturalH = nh;
+      const dimsEl = $("#lightbox-dims");
+      if (dimsEl) dimsEl.textContent = `${nw} × ${nh}`;
+      if (canvas) {
+        canvas.style.width = `${nw}px`;
+        canvas.style.height = `${nh}px`;
+        canvas.style.opacity = "1";
+      }
+      fitLightboxToStage();
+    };
+
+    img.onload = handleImgLoaded;
+    img.onerror = () => {
+      if (thumbUrl && img.src !== thumbUrl && !img.dataset.fallbackTried) {
+        img.dataset.fallbackTried = "1";
+        img.src = thumbUrl;
+        return;
+      }
+      const dimsEl = $("#lightbox-dims");
+      if (dimsEl) dimsEl.textContent = "Image unavailable";
+    };
+    delete img.dataset.fallbackTried;
+    img.style.display = "";
+    img.src = resolvedUrl;
     img.alt = title || "";
 
+    renderLightboxPins();
+    renderPinPopover();
     renderLightboxFooter();
+    updateLightboxToolbarUi();
     $("#lightbox-modal").classList.remove("hidden");
+
+    if (img.complete && img.naturalWidth > 0) {
+      requestAnimationFrame(handleImgLoaded);
+    } else {
+      requestAnimationFrame(() => fitLightboxToStage());
+    }
   }
 
   function renderLightboxFooter() {
     if (!state.modal || state.modal.kind !== "lightbox") return;
     const footer = $("#lightbox-footer");
-    const { targetId, feedbackOpen } = state.modal;
+    const { targetId, feedbackOpen, pinsTrayOpen, selectedPinId } = state.modal;
     const latest = getLatestCommandFor(targetId, new Set(["APPROVE", "REQUEST_CHANGES", "COMMENT"]));
     const draft = getDraft(targetId);
+    const pins = getActiveLightboxPins();
+
+    const pinsRowsHtml = pins.length
+      ? pins
+          .map((pin, idx) => {
+            const pctX = Math.round(pin.x * 100);
+            const pctY = Math.round(pin.y * 100);
+            const ageStr = pin.ts ? formatRelativeAge(toMs(pin.ts)) : "";
+            const isSel = selectedPinId === pin.id;
+            return `
+              <button type="button" class="pin-row ${isSel ? "is-selected" : ""}" data-select-pin="${esc(pin.id)}">
+                <span class="pin-badge-num">${idx + 1}</span>
+                <span class="pin-row-body">
+                  <span class="small" style="font-weight:650;">${esc(pin.note)}</span>
+                  <span class="pin-row-meta">
+                    <span class="mono">(${pctX}%, ${pctY}%)</span>
+                    <span>· ${esc(pin.actor || "brandon")}</span>
+                    ${ageStr ? `<span>· ${esc(ageStr)}</span>` : ""}
+                    ${pin.sync_state ? renderSyncStatusBadge(pin.sync_state) : ""}
+                  </span>
+                </span>
+              </button>
+            `;
+          })
+          .join("")
+      : `<div class="small muted" style="padding:4px 2px;">No pins yet — tap anywhere on the image to drop Pin #1.</div>`;
 
     footer.innerHTML = `
+      <div class="pins-tray">
+        <button type="button" class="pins-tray-toggle" id="lb-pins-tray-toggle" aria-expanded="${pinsTrayOpen ? "true" : "false"}">
+          <span>📌 Pins (${pins.length})</span>
+          <span class="small muted">${pinsTrayOpen ? "Hide ▾" : "Show ▸"}</span>
+        </button>
+        ${pinsTrayOpen ? `<div class="pins-tray-list" id="lb-pins-tray-list">${pinsRowsHtml}</div>` : ""}
+      </div>
       ${
         feedbackOpen
           ? `<div class="feedback-drawer">
@@ -3390,7 +3945,7 @@
         <button type="button" class="btn" id="lightbox-footer-close">Close</button>
         <button type="button" class="btn btn-green" id="lightbox-approve-btn">Approve</button>
         <button type="button" class="btn ${feedbackOpen ? "btn-amber" : "btn-red"}" id="lightbox-flag-btn">
-          ${latest ? "Update Note" : "Flag / Edit"}
+          ${latest ? "Update Note" : "Request Changes"}
         </button>
       </div>
       ${latest ? `<div class="pill-row" style="justify-content:center;">${renderSyncStatusBadge(latest.sync_state)}</div>` : ""}
@@ -3694,13 +4249,22 @@
 
   function refreshModalFooterSyncState() {
     if (!state.modal) return;
-    if (state.modal.kind === "lightbox") renderLightboxFooter();
-    else if (state.modal.kind === "reader") renderReaderFooter();
+    if (state.modal.kind === "lightbox") {
+      renderLightboxPins();
+      renderPinPopover();
+      renderLightboxFooter();
+    } else if (state.modal.kind === "reader") renderReaderFooter();
     else if (state.modal.kind === "cast") renderCastModal();
     else if (state.modal.kind === "playtest") renderPlaytestModal();
   }
 
   function closeModal() {
+    if (state.modal && state.modal.kind === "lightbox" && state.modal.returnToCast) {
+      const ret = state.modal.returnToCast;
+      $("#lightbox-modal").classList.add("hidden");
+      openCastModal(ret.charId, ret.stage);
+      return;
+    }
     pauseCastVideos();
     state.modal = null;
     $("#lightbox-modal").classList.add("hidden");
@@ -3862,11 +4426,15 @@
         } else {
           openLightboxModal({
             targetId: item.target_id,
+            pinTargetId: item.asset_id || item.target_id,
+            altTargetIds: [item.target_id, item.id, item.asset_id].filter(Boolean),
             targetType: item.target_type || "asset",
             title: item.title,
             subtitle: `${item.provenance} · ${item.subtitle || ""}`,
-            thumbUrl: item.thumb_url,
+            fullUrl: item.full_url || item.thumb_url || "",
+            thumbUrl: item.thumb_url || "",
             spoilerClass: item.spoiler_class,
+            basePins: item.pins,
           });
         }
         return;
@@ -3922,15 +4490,28 @@
         const scenes = (state.views.world && (state.views.world.story_sequence_game1 || state.views.world.story_sequence || state.views.world.scene_art)) || [];
         const sc = scenes.find((s, i) => String(s.target_id || s.id || `asset:${s.repo_path || s.filename || i}`) === tid);
         if (sc) {
+          const scAssetId = sc.asset_id || (sc.id ? `asset:Studio/canon/story_art/game1/${sc.id}.png` : tid);
           openLightboxModal({
             targetId: tid,
+            pinTargetId: scAssetId || tid,
+            altTargetIds: [tid, sc.id, scAssetId].filter(Boolean),
             targetType: "asset",
             title: sc.beat_label || sc.title || sc.filename || "Story Scene",
             subtitle: sc.subtitle || sc.repo_path || "",
-            thumbUrl: sc.full_url || sc.thumb_url || "",
+            fullUrl: sc.full_url || sc.thumb_url || "",
+            thumbUrl: sc.thumb_url || "",
             spoilerClass: sc.is_spoiler || String(sc.spoiler_class || "").includes("internal") ? "Internal" : "Window A",
+            basePins: Array.isArray(sc.pins) ? sc.pins : [],
           });
         }
+        return;
+      }
+
+      const inspectCastStageBtn = ev.target.closest("[data-inspect-cast-stage]");
+      if (inspectCastStageBtn && state.modal?.kind === "cast") {
+        const stg = inspectCastStageBtn.dataset.inspectCastStage;
+        const ch = findWorldCast(state.modal.charId);
+        if (ch && stg) openCastStageInLightbox(ch, stg);
         return;
       }
 
@@ -4254,8 +4835,66 @@
         closeModal();
         return;
       }
-      if (ev.target.closest("#lightbox-zoom-reset")) {
-        resetLightboxTransform();
+      if (ev.target.closest("#lb-zoom-fit") && state.modal?.kind === "lightbox") {
+        fitLightboxToStage();
+        return;
+      }
+      if (ev.target.closest("#lb-zoom-1x") && state.modal?.kind === "lightbox") {
+        centerLightboxAtScale(1, "1x");
+        return;
+      }
+      if (ev.target.closest("#lb-zoom-2x") && state.modal?.kind === "lightbox") {
+        centerLightboxAtScale(2, "2x");
+        return;
+      }
+      if (ev.target.closest("#lb-zoom-3x") && state.modal?.kind === "lightbox") {
+        centerLightboxAtScale(3, "3x");
+        return;
+      }
+      if (ev.target.closest("#lb-zoom-out") && state.modal?.kind === "lightbox") {
+        zoomLightboxByFactor(1 / 1.25);
+        return;
+      }
+      if (ev.target.closest("#lb-zoom-in") && state.modal?.kind === "lightbox") {
+        zoomLightboxByFactor(1.25);
+        return;
+      }
+      if (ev.target.closest("#lb-pin-mode-btn") && state.modal?.kind === "lightbox") {
+        state.modal.pinMode = !state.modal.pinMode;
+        if (!state.modal.pinMode && state.modal.draftPin) {
+          state.modal.draftPin = null;
+          renderLightboxPins();
+          renderPinPopover();
+        }
+        updateLightboxToolbarUi();
+        return;
+      }
+      if (ev.target.closest("#lb-pin-cancel-btn") && state.modal?.kind === "lightbox") {
+        state.modal.draftPin = null;
+        renderLightboxPins();
+        renderPinPopover();
+        return;
+      }
+      if (ev.target.closest("#lb-pins-tray-toggle") && state.modal?.kind === "lightbox") {
+        state.modal.pinsTrayOpen = !state.modal.pinsTrayOpen;
+        renderLightboxFooter();
+        return;
+      }
+      const selectPinBtn = ev.target.closest("[data-select-pin]");
+      if (selectPinBtn && state.modal?.kind === "lightbox") {
+        const pid = selectPinBtn.dataset.selectPin;
+        const pins = getActiveLightboxPins();
+        const pinObj = pins.find((p) => p.id === pid);
+        state.modal.selectedPinId = pid;
+        state.modal.pinsTrayOpen = true;
+        renderLightboxPins();
+        renderLightboxFooter();
+        if (pinObj && selectPinBtn.closest("#lb-pins-tray-list")) {
+          focusLightboxOnPin(pinObj);
+        }
+        const escPid = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(pid) : pid.replace(/"/g, '\\"');
+        const trayRow = document.querySelector(`#lb-pins-tray-list [data-select-pin="${escPid}"]`);
+        if (trayRow) trayRow.scrollIntoView({ block: "nearest", behavior: "smooth" });
         return;
       }
       if (ev.target.closest("#lightbox-approve-btn") && state.modal?.kind === "lightbox") {
@@ -4337,8 +4976,40 @@
       }
     });
 
-    // Pin Priority submit
+    // Pin Priority & Spatial Pin Comment submit
     document.addEventListener("submit", (ev) => {
+      if (ev.target && ev.target.id === "lb-pin-form" && state.modal?.kind === "lightbox") {
+        ev.preventDefault();
+        const input = $("#lb-pin-note-input");
+        const note = (input ? input.value : state.modal.draftPin?.note || "").trim();
+        if (!note) {
+          showToast("Enter a comment for this pin");
+          if (input) input.focus();
+          return;
+        }
+        const draft = state.modal.draftPin;
+        if (!draft) return;
+        const x = Number(draft.x.toFixed(4));
+        const y = Number(draft.y.toFixed(4));
+        const pinTargetId = state.modal.pinTargetId || state.modal.targetId;
+        state.modal.draftPin = null;
+        state.modal.pinsTrayOpen = true;
+        const submitPromise = submitCommand({
+          type: "pin_comment",
+          target_id: pinTargetId,
+          target_version: "v1",
+          payload: { x, y, note },
+        });
+        const pinsNow = getActiveLightboxPins();
+        if (pinsNow.length) {
+          state.modal.selectedPinId = pinsNow[pinsNow.length - 1].id;
+        }
+        renderLightboxPins();
+        renderPinPopover();
+        renderLightboxFooter();
+        void submitPromise;
+        return;
+      }
       if (ev.target && ev.target.id === "pin-priority-form") {
         ev.preventDefault();
         const input = $("#pin-priority-input");
@@ -4365,6 +5036,9 @@
     // Auto-save drafts on every input event
     document.addEventListener("input", (ev) => {
       const el = ev.target;
+      if (el && el.id === "lb-pin-note-input" && state.modal?.kind === "lightbox" && state.modal.draftPin) {
+        state.modal.draftPin.note = el.value;
+      }
       if (el && el.dataset && el.dataset.draftId) {
         setDraft(el.dataset.draftId, el.value);
       }
@@ -4427,13 +5101,8 @@
       retryBtn.addEventListener("click", () => retryOutboxSync());
     }
 
-    // Pinch-to-zoom & pan gestures for Lightbox
-    bindPinchZoomGestures(
-      $("#lightbox-stage"),
-      () => $("#lightbox-img"),
-      () => $("#lightbox-zoom-reset"),
-      lbTransform
-    );
+    // Pinch-to-zoom, pan & spatial click-to-pin gestures for Lightbox
+    bindLightboxGestures($("#lightbox-stage"));
 
     // Online / offline & Escape key
     window.addEventListener("online", () => {
@@ -4444,6 +5113,11 @@
     window.addEventListener("offline", () => updateFreshnessPill());
     window.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && state.modal) closeModal();
+    });
+    window.addEventListener("resize", () => {
+      if (state.modal?.kind === "lightbox" && lbTransform.mode === "fit" && !state.modal.draftPin && lbTransform.naturalW > 0) {
+        fitLightboxToStage();
+      }
     });
   }
 

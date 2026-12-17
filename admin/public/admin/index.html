@@ -160,7 +160,7 @@
     </button>
   </nav>
 
-  <!-- Full-Screen Pinch/Zoom Image Lightbox Modal -->
+  <!-- Full-Screen Pinch/Zoom Spatial Asset Inspector Modal -->
   <div id="lightbox-modal" class="fs-modal hidden" role="dialog" aria-modal="true" aria-labelledby="lightbox-title">
     <div class="fs-modal-header">
       <div class="fs-modal-titles">
@@ -168,12 +168,31 @@
         <div id="lightbox-meta" class="fs-modal-meta"></div>
       </div>
       <div class="fs-modal-top-actions">
-        <button type="button" class="btn btn-ghost btn-sm" id="lightbox-zoom-reset">1x</button>
         <button type="button" class="btn btn-ghost btn-sm" id="lightbox-close-btn">✕ Close</button>
       </div>
     </div>
+    <div class="lightbox-toolbar" id="lightbox-toolbar" role="toolbar" aria-label="Inspector Zoom and Pin Controls">
+      <div class="lb-tool-group">
+        <button type="button" class="lb-tool-btn" id="lb-zoom-fit" title="Fit to viewport">Fit</button>
+        <button type="button" class="lb-tool-btn" id="lb-zoom-1x" title="100% full resolution">1x</button>
+        <button type="button" class="lb-tool-btn" id="lb-zoom-2x" title="200% zoom">2x</button>
+        <button type="button" class="lb-tool-btn" id="lb-zoom-3x" title="300% zoom">3x</button>
+      </div>
+      <div class="lb-tool-group">
+        <button type="button" class="lb-tool-btn lb-tool-step" id="lb-zoom-out" aria-label="Zoom out">−</button>
+        <span class="lb-zoom-pct mono" id="lb-zoom-pct">100%</span>
+        <button type="button" class="lb-tool-btn lb-tool-step" id="lb-zoom-in" aria-label="Zoom in">+</button>
+      </div>
+      <button type="button" class="lb-tool-btn lb-pin-toggle is-active" id="lb-pin-mode-btn" aria-pressed="true">
+        <span>📌 Drop Pin</span>
+      </button>
+    </div>
     <div class="lightbox-stage" id="lightbox-stage">
-      <img id="lightbox-img" class="lightbox-img" alt="" draggable="false" />
+      <div class="lightbox-canvas" id="lightbox-canvas">
+        <img id="lightbox-img" class="lightbox-img" alt="" draggable="false" />
+        <div class="lightbox-pins-layer" id="lightbox-pins-layer"></div>
+      </div>
+      <div id="lb-pin-popover" class="pin-popover hidden" role="dialog" aria-label="Add spatial pin"></div>
     </div>
     <div class="fs-modal-footer" id="lightbox-footer"></div>
   </div>

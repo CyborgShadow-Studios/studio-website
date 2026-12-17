@@ -32,6 +32,7 @@ const COMMAND_TYPES = new Set([
   "log_playtest",
   "resolve_prd_decision",
   "update_work_item",
+  "pin_comment",
 ]);
 const COMMANDS_LOCAL_MESSAGE =
   "Saved on device. Grant Contents: Read & Write on DATA_TOKEN to sync directly to GitHub.";
@@ -561,6 +562,28 @@ async function handlePostCommand(env, request, url) {
   }
   if (!targetId) {
     return secure(Response.json({ ok: false, error: "target_id is required" }, { status: 400 }));
+  }
+  if (type === "pin_comment") {
+    const p = body.payload;
+    if (
+      !p ||
+      typeof p !== "object" ||
+      Array.isArray(p) ||
+      typeof p.x !== "number" ||
+      !Number.isFinite(p.x) ||
+      p.x < 0 ||
+      p.x > 1 ||
+      typeof p.y !== "number" ||
+      !Number.isFinite(p.y) ||
+      p.y < 0 ||
+      p.y > 1 ||
+      typeof p.note !== "string" ||
+      !p.note.trim()
+    ) {
+      return secure(
+        Response.json({ ok: false, error: "pin_comment requires payload { x: 0..1, y: 0..1, note }" }, { status: 400 })
+      );
+    }
   }
 
   const record = {
