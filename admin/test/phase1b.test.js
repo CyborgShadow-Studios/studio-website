@@ -696,3 +696,75 @@ test("POST /admin/api/commands accepts pin_comment with normalized { x, y, note 
     globalThis.caches = prevCaches;
   }
 });
+
+test("POST /admin/api/commands accepts pin_comment with optional finite t_sec >= 0 and rejects negative t_sec", async () => {
+  const prevFetch = globalThis.fetch;
+  const cmdPath = currentMonthPath();
+  let savedRecord = null;
+
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith(`/contents/${cmdPath}`)) {
+      if (!init?.method || init.method === "GET") {
+        return new Response("Not Found", { status: 404 });
+      }
+      if (init.method === "PUT") {
+        const body = JSON.parse(init.body);
+        const line = Buffer.from(body.content, "base64").toString("utf8").trim().split("\n").pop();
+        savedRecord = JSON.parse(line);
+        return Response.json({ content: { name: cmdPath } }, { status: 200 });
+      }
+    }
+    throw new Error("unexpected fetch " + url);
+  };
+
+  try {
+    const headers = await authedHeaders({ "Content-Type": "application/json", Origin: "https://cyborgshadow.com" });
+
+    for (const badTSec of [-1, -0.01, "14.32", null === undefined ? NaN : "bad"]) {
+      const badRes = await worker.fetch(
+        new Request("https://cyborgshadow.com/admin/api/commands", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            command_id: "cmd-vpin-bad",
+            type: "pin_comment",
+            target_id: "video:t2_t3_gameplay_showcase",
+            target_version: "v1",
+            payload: { x: 0.5, y: 0.5, t_sec: badTSec, note: "bad t_sec" },
+          }),
+        }),
+        env
+      );
+      assert.equal(badRes.status, 400);
+    }
+
+    const res = await worker.fetch(
+      new Request("https://cyborgshadow.com/admin/api/commands", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          command_id: "cmd-vpin-1",
+          type: "pin_comment",
+          target_id: "video:t2_t3_gameplay_showcase",
+          target_version: "v1",
+          payload: { x: 0.6125, y: 0.441, t_sec: 14.32, note: "Tighten rock-hit camera shake here" },
+        }),
+      }),
+      env
+    );
+    assert.equal(res.status, 200);
+    const j = await res.json();
+    assert.equal(j.ok, true);
+    assert.equal(j.synced, "github");
+    assert.equal(j.command_id, "cmd-vpin-1");
+    assert.equal(savedRecord.type, "pin_comment");
+    assert.deepEqual(savedRecord.payload, {
+      x: 0.6125,
+      y: 0.441,
+      t_sec: 14.32,
+      note: "Tighten rock-hit camera shake here",
+    });
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});

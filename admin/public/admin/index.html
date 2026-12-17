@@ -172,16 +172,22 @@
       </div>
     </div>
     <div class="lightbox-toolbar" id="lightbox-toolbar" role="toolbar" aria-label="Inspector Zoom and Pin Controls">
-      <div class="lb-tool-group">
+      <div class="lb-tool-group" id="lb-zoom-group">
         <button type="button" class="lb-tool-btn" id="lb-zoom-fit" title="Fit to viewport">Fit</button>
         <button type="button" class="lb-tool-btn" id="lb-zoom-1x" title="100% full resolution">1x</button>
         <button type="button" class="lb-tool-btn" id="lb-zoom-2x" title="200% zoom">2x</button>
         <button type="button" class="lb-tool-btn" id="lb-zoom-3x" title="300% zoom">3x</button>
       </div>
-      <div class="lb-tool-group">
+      <div class="lb-tool-group" id="lb-zoom-step-group">
         <button type="button" class="lb-tool-btn lb-tool-step" id="lb-zoom-out" aria-label="Zoom out">−</button>
         <span class="lb-zoom-pct mono" id="lb-zoom-pct">100%</span>
         <button type="button" class="lb-tool-btn lb-tool-step" id="lb-zoom-in" aria-label="Zoom in">+</button>
+      </div>
+      <div class="lb-tool-group hidden" id="lb-video-tools">
+        <button type="button" class="lb-tool-btn" id="lb-vid-play" title="Play or Pause">▶ Play</button>
+        <button type="button" class="lb-tool-btn" id="lb-vid-step-back" title="Step back 1 frame (-1/30s)">◀ 1f</button>
+        <button type="button" class="lb-tool-btn" id="lb-vid-step-fwd" title="Step forward 1 frame (+1/30s)">1f ▶</button>
+        <span class="lb-timecode mono" id="lb-vid-timecode">00:00.0 / 00:00.0</span>
       </div>
       <button type="button" class="lb-tool-btn lb-pin-toggle is-active" id="lb-pin-mode-btn" aria-pressed="true">
         <span>📌 Drop Pin</span>
@@ -190,9 +196,17 @@
     <div class="lightbox-stage" id="lightbox-stage">
       <div class="lightbox-canvas" id="lightbox-canvas">
         <img id="lightbox-img" class="lightbox-img" alt="" draggable="false" />
+        <video id="lightbox-video" class="lightbox-video hidden" playsinline preload="metadata"></video>
         <div class="lightbox-pins-layer" id="lightbox-pins-layer"></div>
       </div>
       <div id="lb-pin-popover" class="pin-popover hidden" role="dialog" aria-label="Add spatial pin"></div>
+    </div>
+    <div class="lb-video-timeline hidden" id="lb-video-timeline" aria-label="Video timeline and pin markers">
+      <div class="lb-timeline-track" id="lb-timeline-track">
+        <div class="lb-timeline-fill" id="lb-timeline-fill"></div>
+        <div class="lb-timeline-playhead" id="lb-timeline-playhead"></div>
+        <div class="lb-timeline-ticks" id="lb-timeline-ticks"></div>
+      </div>
     </div>
     <div class="fs-modal-footer" id="lightbox-footer"></div>
   </div>

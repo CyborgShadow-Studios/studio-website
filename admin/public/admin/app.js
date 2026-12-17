@@ -144,6 +144,12 @@
     reviewFilter: "needs_review",
     openFeedbackIds: new Set(),
     pulseSubTab: "studio",
+    gamePulseView: "overview",
+    wbsCriticalOnly: false,
+    selectedWbsNode: null,
+    openWbsWaves: new Set([1, 2, 3]),
+    expandedHorizons: new Set(),
+    expandedDominoIds: new Set(),
     expandedPillars: new Set(),
     showAllAiStudio: false,
     storyBucket: "overall",
@@ -1207,6 +1213,7 @@
         subtitle: `${item.provenance} · ${item.subtitle || ""}`,
         fullUrl: item.full_url || item.thumb_url || "",
         thumbUrl: item.thumb_url || "",
+        videoUrl: item.video_url || "",
         spoilerClass: item.spoiler_class,
         basePins: item.pins,
       });
@@ -1362,6 +1369,18 @@
       const gKey = normalizeGameCodeKey(params.get("game"), "");
       if (gKey && PULSE_SUBTABS.some((s) => s.id === gKey)) {
         state.pulseSubTab = gKey;
+      }
+      const viewMode = String(params.get("view") || "").toLowerCase();
+      if (viewMode === "wbs") {
+        state.gamePulseView = "wbs";
+      } else if (viewMode === "overview") {
+        state.gamePulseView = "overview";
+      }
+      const wbsNodeId = params.get("node");
+      if (wbsNodeId) {
+        state.gamePulseView = "wbs";
+        state.selectedWbsNode = wbsNodeId;
+        state.pendingScrollSelector = `[data-wbs-node="${CSS.escape(wbsNodeId)}"]`;
       }
       const pillar = params.get("pillar");
       if (pillar) {
@@ -1635,17 +1654,29 @@
     return "pill-amber";
   }
 
+  function findWbsNodeInPulse(gameKey, nodeId) {
+    const g = state.views.pulse?.games?.[gameKey];
+    if (!g || !g.wbs || !Array.isArray(g.wbs.waves)) return null;
+    for (const w of g.wbs.waves) {
+      const found = (w.nodes || []).find((n) => n.id === nodeId);
+      if (found) return found;
+    }
+    return null;
+  }
+
   function renderActionRowHtml(item) {
     const target = String(item.action_target || "");
     const isExt = /^https?:\/\//i.test(target);
     const prio = item.priority ? `<span class="pill ${item.priority === "P0" ? "pill-red" : item.priority === "P1" ? "pill-amber" : "pill-muted"} mono">${esc(item.priority)}</span>` : "";
     const gameCode = item.game_code ? `<span class="pill pill-blue mono">${esc(item.game_code)}</span>` : "";
+    const wbsPill = item.wbs ? `<span class="pill pill-muted mono">${esc(item.wbs)}</span>` : "";
     const daysBadge = item.days_waiting != null ? `<span class="pill pill-violet">${esc(item.days_waiting)}d waiting</span>` : "";
     const ctaText = `${esc(item.action_label || "Open")} ${isExt ? "↗" : "›"}`;
     const inner = `
       <div class="action-row-main">
         <div class="pill-row">
           ${gameCode}
+          ${wbsPill}
           ${prio}
           ${daysBadge}
           <span class="small muted">${esc(item.pillar || item.detail || "")}</span>
@@ -1654,10 +1685,85 @@
       </div>
       <span class="action-row-cta">${ctaText}</span>
     `;
-    if (isExt) {
-      return `<a class="action-row-btn" href="${esc(target)}" target="_blank" rel="noopener noreferrer">${inner}</a>`;
+    const primaryBtn = isExt
+      ? `<a class="action-row-btn" href="${esc(target)}" target="_blank" rel="noopener noreferrer">${inner}</a>`
+      : `<button type="button" class="action-row-btn" data-action-target="${esc(target)}">${inner}</button>`;
+
+    const unblocksCount = Number(item.unblocks_count || 0);
+    const isBlocked = Boolean(item.is_blocked);
+    const openBlockers = Array.isArray(item.open_blockers) ? item.open_blockers : [];
+    const gKey = item.game_key || GAME_ID_TO_KEY[item.game] || "";
+    const itemId = String(item.id || "");
+    const isDominoOpen = Boolean(itemId && state.expandedDominoIds.has(itemId));
+
+    const dominoChips = [];
+    if (unblocksCount > 0) {
+      dominoChips.push(
+        `<button type="button" class="domino-chip domino-unblocks ${isDominoOpen ? "is-open" : ""}" data-toggle-domino="${esc(itemId)}">🔥 Unblocks ${esc(unblocksCount)}${item.leverage_score ? ` · L${esc(item.leverage_score)}` : ""} ${isDominoOpen ? "▾" : "▸"}</button>`
+      );
+    } else if (!isBlocked) {
+      dominoChips.push(`<span class="domino-chip domino-standalone">⚡ Standalone</span>`);
     }
-    return `<button type="button" class="action-row-btn" data-action-target="${esc(target)}">${inner}</button>`;
+    if (isBlocked && openBlockers.length) {
+      const firstBlocker = openBlockers[0];
+      const blockerWbs = openBlockers.map((b) => b.wbs || b.id).join(", ");
+      dominoChips.push(
+        `<button type="button" class="domino-chip domino-blocked" data-jump-wbs="${esc(gKey)}" data-wbs-node-id="${esc(firstBlocker.id)}" title="Jump to upstream blocker ${esc(firstBlocker.title || firstBlocker.id)}">⏳ Blocked by ${esc(blockerWbs)} ↗</button>`
+      );
+    }
+    if (item.on_critical_path) {
+      dominoChips.push(`<span class="domino-chip domino-critical">Critical Path</span>`);
+    }
+
+    let dominoDrawerHtml = "";
+    if (isDominoOpen) {
+      const upIds = Array.isArray(item.blocked_by) ? item.blocked_by : [];
+      const downIds = Array.isArray(item.transitive_unblocks) && item.transitive_unblocks.length
+        ? item.transitive_unblocks
+        : Array.isArray(item.blocks)
+        ? item.blocks
+        : [];
+      const upNodes = upIds.map((id) => findWbsNodeInPulse(gKey, id) || { id, wbs: id, title: id, status: "done" });
+      const downNodes = downIds.map((id) => findWbsNodeInPulse(gKey, id) || { id, wbs: id, title: id, status: "todo" });
+
+      const renderNodeJump = (n) => `
+        <button type="button" class="domino-node-chip ${n.status === "done" ? "is-done" : ""}" data-jump-wbs="${esc(gKey)}" data-wbs-node-id="${esc(n.id)}">
+          <span class="mono">${esc(n.wbs || n.id)}</span>
+          <span>${esc(n.title)}</span>
+        </button>
+      `;
+
+      dominoDrawerHtml = `
+        <div class="domino-chain-drawer">
+          <div class="domino-chain-col">
+            <div class="small muted">Upstream (${upNodes.length})</div>
+            <div class="domino-chain-nodes">
+              ${upNodes.length ? upNodes.map(renderNodeJump).join("") : `<span class="small muted">Root · Ready now</span>`}
+            </div>
+          </div>
+          <div class="domino-chain-arrow" aria-hidden="true">→</div>
+          <div class="domino-chain-col is-self">
+            <div class="small" style="color:var(--amber-bright);font-weight:700;">This Item</div>
+            <div class="domino-node-chip is-self"><span class="mono">${esc(item.wbs || item.id)}</span><span>${esc(item.title)}</span></div>
+          </div>
+          <div class="domino-chain-arrow" aria-hidden="true">→</div>
+          <div class="domino-chain-col">
+            <div class="small muted">Downstream Unblocked (${downNodes.length})</div>
+            <div class="domino-chain-nodes">
+              ${downNodes.length ? downNodes.map(renderNodeJump).join("") : `<span class="small muted">End of chain</span>`}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="action-row-card ${isBlocked ? "is-blocked" : ""}">
+        ${primaryBtn}
+        ${dominoChips.length ? `<div class="action-row-domino-bar">${dominoChips.join("")}</div>` : ""}
+        ${dominoDrawerHtml}
+      </div>
+    `;
   }
 
   function renderStorefrontCardHtml(ch) {
@@ -1730,12 +1836,20 @@
       </div>
     `;
 
+    const isGameWbs = state.pulseSubTab !== "studio" && state.gamePulseView === "wbs" && gamesMap[state.pulseSubTab]?.wbs;
     const bodyHtml =
       state.pulseSubTab === "studio" || !gamesMap[state.pulseSubTab]
         ? renderPulseStudioHtml(view)
         : renderPulseGameHtml(view, gamesMap[state.pulseSubTab]);
 
     panel.innerHTML = subnavHtml + bodyHtml;
+    if (isGameWbs) {
+      const g = gamesMap[state.pulseSubTab];
+      requestAnimationFrame(() => {
+        drawWbsConnectors(g);
+        applyWbsChainHighlight(g, state.selectedWbsNode || null);
+      });
+    }
   }
 
   function renderPulseStudioHtml(view) {
@@ -1765,11 +1879,20 @@
       : serverPin;
     const pinDraft = getDraft("director-priority-title");
 
+    const nowReady = needsYou.filter((x) => !x.is_blocked && (x.horizon || "now") === "now");
+    const nextReady = needsYou.filter((x) => !x.is_blocked && x.horizon === "next");
+    const laterReady = needsYou.filter((x) => !x.is_blocked && x.horizon === "later");
+    const waitingUpstream = needsYou.filter((x) => Boolean(x.is_blocked));
+    const showNext = state.expandedHorizons.has("next");
+    const showLater = state.expandedHorizons.has("later");
+    const showBlocked = state.expandedHorizons.has("blocked");
+
     return `
       <div class="card card-lantern">
         <div class="north-star-top">
           <div>
             <div class="pill-row">
+              <span class="pill pill-green">🎯 Active Focus: T1 · Jan 7</span>
               <span class="pill pill-amber">Game 1 Launch North Star</span>
               <span class="pill pill-amber">${esc(northStar.verdict || "Computed Health")}</span>
             </div>
@@ -1787,14 +1910,49 @@
       <div class="swimlane swimlane-you">
         <div class="list-item-row">
           <div>
-            <h2 class="card-title" style="color:var(--amber-bright);">Needs You (Director)</h2>
-            <div class="small muted">Tap any row to jump directly to Review, Playtest, Socials, or Steamworks</div>
+            <h2 class="card-title" style="color:var(--amber-bright);">Needs You · Now (${nowReady.length})</h2>
+            <div class="small muted">Unblocked Now items sorted by highest Leverage first · Tap 🔥 badge for Domino chain</div>
           </div>
-          <span class="pill pill-amber mono">${needsYou.length}</span>
+          <div class="pill-row">
+            <span class="pill pill-amber mono">Now ${nowReady.length}</span>
+            ${waitingUpstream.length ? `<button type="button" class="pill pill-muted horizon-pill-btn ${showBlocked ? "is-active" : ""}" data-toggle-horizon="blocked">⏳ Waiting on Upstream (${waitingUpstream.length})</button>` : ""}
+          </div>
         </div>
         <div class="list-stack">
-          ${needsYou.length ? needsYou.map(renderActionRowHtml).join("") : `<div class="small muted">Nothing waiting on Brandon right now.</div>`}
+          ${nowReady.length ? nowReady.map(renderActionRowHtml).join("") : `<div class="small muted">No unblocked Now items waiting on Brandon right now.</div>`}
         </div>
+        <div class="horizon-trays-bar">
+          <button type="button" class="horizon-tray-btn ${showNext ? "is-active" : ""}" data-toggle-horizon="next">
+            <span>Next (${nextReady.length})</span>
+            <span>${showNext ? "▾" : "▸"}</span>
+          </button>
+          <button type="button" class="horizon-tray-btn ${showLater ? "is-active" : ""}" data-toggle-horizon="later">
+            <span>Later (${laterReady.length})</span>
+            <span>${showLater ? "▾" : "▸"}</span>
+          </button>
+          <button type="button" class="horizon-tray-btn ${showBlocked ? "is-active" : ""}" data-toggle-horizon="blocked">
+            <span>⏳ Waiting on Upstream (${waitingUpstream.length})</span>
+            <span>${showBlocked ? "▾" : "▸"}</span>
+          </button>
+        </div>
+        ${showNext ? `
+          <div class="horizon-tray-panel">
+            <div class="small" style="color:#8ec5ff;font-weight:700;">Next Wave Ready (${nextReady.length})</div>
+            <div class="list-stack">${nextReady.length ? nextReady.map(renderActionRowHtml).join("") : `<div class="small muted">No unblocked Next items.</div>`}</div>
+          </div>
+        ` : ""}
+        ${showLater ? `
+          <div class="horizon-tray-panel">
+            <div class="small muted" style="font-weight:700;">Later / 2028 Horizon (${laterReady.length})</div>
+            <div class="list-stack">${laterReady.length ? laterReady.map(renderActionRowHtml).join("") : `<div class="small muted">No unblocked Later items.</div>`}</div>
+          </div>
+        ` : ""}
+        ${showBlocked ? `
+          <div class="horizon-tray-panel">
+            <div class="small" style="color:#ff9c9c;font-weight:700;">Waiting on Upstream Blockers (${waitingUpstream.length})</div>
+            <div class="list-stack">${waitingUpstream.length ? waitingUpstream.map(renderActionRowHtml).join("") : `<div class="small muted">Nothing waiting on upstream.</div>`}</div>
+          </div>
+        ` : ""}
       </div>
 
       <div class="swimlane swimlane-ai">
@@ -1951,6 +2109,262 @@
     `;
   }
 
+  function getWbsNodeStatusClass(n) {
+    if (n.status === "done") return "is-done";
+    if (n.is_blocked) return "is-blocked";
+    if (n.owner === "brandon") return "is-needs-you";
+    if (n.horizon === "later") return "is-later";
+    return "is-ai-active";
+  }
+
+  function getWbsNodeStatusLabel(n) {
+    if (n.status === "done") return "Done";
+    if (n.is_blocked) return "Blocked";
+    if (n.owner === "brandon") return "Needs You";
+    if (n.owner === "external") return "External";
+    if (n.horizon === "later") return "Later";
+    return "AI Active";
+  }
+
+  function getWbsChainSets(g, focusId) {
+    const nodesSet = new Set();
+    const edgesSet = new Set();
+    if (!g || !g.wbs || !focusId) return { nodesSet, edgesSet };
+    const edges = g.wbs.edges || [];
+    const parentsMap = new Map();
+    const childrenMap = new Map();
+    for (const e of edges) {
+      if (!parentsMap.has(e.to)) parentsMap.set(e.to, []);
+      parentsMap.get(e.to).push(e.from);
+      if (!childrenMap.has(e.from)) childrenMap.set(e.from, []);
+      childrenMap.get(e.from).push(e.to);
+    }
+    nodesSet.add(focusId);
+    const upQueue = [focusId];
+    while (upQueue.length) {
+      const curr = upQueue.shift();
+      for (const p of parentsMap.get(curr) || []) {
+        edgesSet.add(`${p}->${curr}`);
+        if (!nodesSet.has(p)) {
+          nodesSet.add(p);
+          upQueue.push(p);
+        }
+      }
+    }
+    const downQueue = [focusId];
+    while (downQueue.length) {
+      const curr = downQueue.shift();
+      for (const c of childrenMap.get(curr) || []) {
+        edgesSet.add(`${curr}->${c}`);
+        if (!nodesSet.has(c)) {
+          nodesSet.add(c);
+          downQueue.push(c);
+        }
+      }
+    }
+    return { nodesSet, edgesSet };
+  }
+
+  function applyWbsChainHighlight(g, focusId) {
+    const board = $("#wbs-board-wrap");
+    if (!board) return;
+    const nodeEls = board.querySelectorAll("[data-wbs-node]");
+    const edgeEls = board.querySelectorAll("[data-edge-key]");
+    if (!focusId) {
+      for (const el of nodeEls) el.classList.remove("is-chain-active", "is-chain-dimmed", "is-selected");
+      for (const el of edgeEls) el.classList.remove("is-chain-active", "is-chain-dimmed");
+      return;
+    }
+    const { nodesSet, edgesSet } = getWbsChainSets(g, focusId);
+    for (const el of nodeEls) {
+      const nid = el.dataset.wbsNode;
+      const inChain = nodesSet.has(nid);
+      el.classList.toggle("is-chain-active", inChain);
+      el.classList.toggle("is-chain-dimmed", !inChain);
+      el.classList.toggle("is-selected", nid === state.selectedWbsNode);
+    }
+    for (const el of edgeEls) {
+      const ekey = el.dataset.edgeKey;
+      const inChain = edgesSet.has(ekey);
+      el.classList.toggle("is-chain-active", inChain);
+      el.classList.toggle("is-chain-dimmed", !inChain);
+    }
+  }
+
+  function drawWbsConnectors(g) {
+    const wrap = $("#wbs-board-wrap");
+    const svg = $("#wbs-svg-layer");
+    if (!wrap || !svg || !g || !g.wbs) return;
+    const wrapRect = wrap.getBoundingClientRect();
+    const w = Math.max(1, Math.round(wrapRect.width));
+    const h = Math.max(1, Math.round(wrapRect.height));
+    svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+    svg.setAttribute("width", String(w));
+    svg.setAttribute("height", String(h));
+
+    const defs = `
+      <defs>
+        <marker id="wbs-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor"></path>
+        </marker>
+      </defs>
+    `;
+
+    const paths = [];
+    for (const edge of g.wbs.edges || []) {
+      const fromEl = wrap.querySelector(`[data-wbs-node="${CSS.escape(edge.from)}"]`);
+      const toEl = wrap.querySelector(`[data-wbs-node="${CSS.escape(edge.to)}"]`);
+      if (!fromEl || !toEl) continue;
+      const r1 = fromEl.getBoundingClientRect();
+      const r2 = toEl.getBoundingClientRect();
+      if (r1.width === 0 || r2.width === 0) continue;
+
+      let x1 = r1.right - wrapRect.left;
+      let y1 = r1.top + r1.height / 2 - wrapRect.top;
+      let x2 = r2.left - wrapRect.left;
+      let y2 = r2.top + r2.height / 2 - wrapRect.top;
+      let d;
+      if (x2 >= x1 + 8) {
+        const dx = Math.max(24, (x2 - x1) * 0.48);
+        d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+      } else {
+        // Intra-column or short-hop curve along the right gutter of the card
+        x1 = r1.right - wrapRect.left;
+        x2 = r2.right - wrapRect.left;
+        const ctrlX = Math.max(x1, x2) + 22;
+        d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${ctrlX.toFixed(1)} ${y1.toFixed(1)}, ${ctrlX.toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+      }
+      paths.push(
+        `<path class="wbs-edge ${edge.critical ? "is-critical" : ""}" data-edge-key="${esc(edge.from)}->${esc(edge.to)}" d="${d}" fill="none" marker-end="url(#wbs-arrow)" />`
+      );
+    }
+    svg.innerHTML = defs + paths.join("");
+  }
+
+  function renderWbsFlowHtml(g) {
+    const wbs = g.wbs || { waves: [], edges: [] };
+    const waves = wbs.waves || [];
+    const critOnly = Boolean(state.wbsCriticalOnly);
+    const nodeById = new Map();
+    for (const w of waves) {
+      for (const n of w.nodes || []) nodeById.set(n.id, n);
+    }
+
+    return `
+      <div class="card wbs-flow-card">
+        <div class="wbs-toolbar">
+          <div class="pill-row">
+            <button type="button" class="btn btn-sm ${critOnly ? "btn-amber" : ""}" id="toggle-wbs-critical" aria-pressed="${critOnly ? "true" : "false"}">
+              🔥 Critical Path Only
+            </button>
+            ${state.selectedWbsNode ? `<button type="button" class="btn btn-sm btn-ghost" id="clear-wbs-selection">Clear Focus</button>` : ""}
+          </div>
+          <div class="wbs-legend">
+            <span class="wbs-leg-item"><span class="wbs-dot is-done"></span>Done</span>
+            <span class="wbs-leg-item"><span class="wbs-dot is-ai-active"></span>AI Active</span>
+            <span class="wbs-leg-item"><span class="wbs-dot is-needs-you"></span>Needs You</span>
+            <span class="wbs-leg-item"><span class="wbs-dot is-blocked"></span>Blocked</span>
+            <span class="wbs-leg-item"><span class="wbs-dot is-later"></span>Later</span>
+          </div>
+        </div>
+
+        <div class="wbs-desktop-board">
+          <div class="wbs-board-wrap" id="wbs-board-wrap">
+            <svg class="wbs-svg-layer" id="wbs-svg-layer" aria-hidden="true"></svg>
+            <div class="wbs-columns">
+              ${waves.map((w) => {
+                const visibleNodes = (w.nodes || []).filter((n) => !critOnly || n.on_critical_path);
+                return `
+                  <div class="wbs-wave-col">
+                    <div class="wbs-wave-head">
+                      <strong style="font-size:13px;">Wave ${esc(w.label)}</strong>
+                      <span class="pill pill-muted mono">${esc(w.done)}/${esc(w.total)}</span>
+                    </div>
+                    <div class="wbs-wave-nodes">
+                      ${visibleNodes.length ? visibleNodes.map((n) => {
+                        const stCls = getWbsNodeStatusClass(n);
+                        const stLbl = getWbsNodeStatusLabel(n);
+                        const isSel = state.selectedWbsNode === n.id;
+                        return `
+                          <div class="wbs-node-card ${stCls} ${n.on_critical_path ? "is-critical" : ""} ${isSel ? "is-selected" : ""}" data-wbs-node="${esc(n.id)}" tabindex="0">
+                            <div class="wbs-node-top">
+                              <span class="pill pill-muted mono">${esc(n.wbs)}</span>
+                              <div class="pill-row">
+                                <span class="pill ${n.priority === "P0" ? "pill-red" : n.priority === "P1" ? "pill-amber" : "pill-muted"} mono">${esc(n.priority)}</span>
+                                <span class="wbs-status-tag">${esc(stLbl)}</span>
+                              </div>
+                            </div>
+                            <div class="wbs-node-title">${esc(n.title)}</div>
+                            <div class="wbs-node-foot">
+                              <span class="small mono muted">${n.unblocks_count > 0 ? `🔥 ${n.unblocks_count}` : n.is_blocked ? `⏳ ${n.blocked_by.length}` : "⚡"}</span>
+                              ${n.action_target ? `<button type="button" class="wbs-open-btn" data-action-target="${esc(n.action_target)}">Open ›</button>` : ""}
+                            </div>
+                          </div>
+                        `;
+                      }).join("") : `<div class="small muted" style="padding:8px;">No critical-path nodes in Wave ${esc(w.wave_num)}.</div>`}
+                    </div>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          </div>
+        </div>
+
+        <div class="wbs-mobile-accordion">
+          ${waves.map((w) => {
+            const visibleNodes = (w.nodes || []).filter((n) => !critOnly || n.on_critical_path);
+            const isOpen = state.openWbsWaves.has(w.wave_num);
+            return `
+              <div class="wbs-acc-wave">
+                <button type="button" class="wbs-acc-toggle" data-toggle-wbs-wave="${esc(w.wave_num)}" aria-expanded="${isOpen ? "true" : "false"}">
+                  <span>Wave ${esc(w.label)}</span>
+                  <span class="pill-row">
+                    <span class="pill pill-muted mono">${esc(w.done)}/${esc(w.total)}</span>
+                    <span class="small muted">${isOpen ? "▾" : "▸"}</span>
+                  </span>
+                </button>
+                ${isOpen ? `
+                  <div class="wbs-acc-body">
+                    ${visibleNodes.length ? visibleNodes.map((n) => {
+                      const stCls = getWbsNodeStatusClass(n);
+                      const stLbl = getWbsNodeStatusLabel(n);
+                      const isSel = state.selectedWbsNode === n.id;
+                      const upChips = (n.blocked_by || []).map((bid) => nodeById.get(bid)).filter(Boolean);
+                      const downChips = (n.blocks || []).map((cid) => nodeById.get(cid)).filter(Boolean);
+                      return `
+                        <div class="wbs-acc-node ${stCls} ${n.on_critical_path ? "is-critical" : ""} ${isSel ? "is-selected" : ""}" data-wbs-node="${esc(n.id)}">
+                          <div class="list-item-row">
+                            <div class="pill-row">
+                              <span class="pill pill-muted mono">${esc(n.wbs)}</span>
+                              <span class="pill ${n.priority === "P0" ? "pill-red" : n.priority === "P1" ? "pill-amber" : "pill-muted"} mono">${esc(n.priority)}</span>
+                              <span class="wbs-status-tag">${esc(stLbl)}</span>
+                            </div>
+                            <span class="small muted">${esc(n.owner)}</span>
+                          </div>
+                          <div style="font-size:14px;font-weight:650;">${esc(n.title)}</div>
+                          ${(upChips.length || downChips.length) ? `
+                            <div class="wbs-chip-row">
+                              ${upChips.map((u) => `<button type="button" class="wbs-rel-chip is-up" data-jump-wbs="${esc(g.key)}" data-wbs-node-id="${esc(u.id)}">← Waits on ${esc(u.wbs)}</button>`).join("")}
+                              ${downChips.map((d) => `<button type="button" class="wbs-rel-chip is-down" data-jump-wbs="${esc(g.key)}" data-wbs-node-id="${esc(d.id)}">Unblocks ${esc(d.wbs)} →</button>`).join("")}
+                            </div>
+                          ` : ""}
+                          <div class="list-item-row">
+                            <span class="small muted">${n.on_critical_path ? "🔥 Critical Path" : `Leverage ${n.leverage_score}`}</span>
+                            ${n.action_target ? `<button type="button" class="btn btn-sm" data-action-target="${esc(n.action_target)}">Open ›</button>` : ""}
+                          </div>
+                        </div>
+                      `;
+                    }).join("") : `<div class="small muted">No critical-path items in this wave.</div>`}
+                  </div>
+                ` : ""}
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </div>
+    `;
+  }
+
   function renderPulseGameHtml(view, g) {
     if (g.canon_brief) {
       const cb = g.canon_brief;
@@ -2001,8 +2415,10 @@
     const aiStudio = g.ai_studio || [];
     const waitingExt = g.waiting_external || [];
     const storefronts = g.storefronts || [];
+    const hasWbs = Boolean(g.wbs && Array.isArray(g.wbs.waves));
+    const activeView = hasWbs && state.gamePulseView === "wbs" ? "wbs" : "overview";
 
-    return `
+    const heroCardHtml = `
       <div class="card card-lantern">
         <div class="health-hero">
           <div style="flex:1;min-width:210px;">
@@ -2028,6 +2444,19 @@
           <span class="small muted">${esc(g.formula_note || "")}</span>
         </div>
       </div>
+      ${hasWbs ? `
+        <div class="wbs-view-switcher" role="tablist" aria-label="Game Pulse View">
+          <button type="button" class="wbs-view-btn ${activeView === "overview" ? "active" : ""}" data-game-pulse-view="overview" role="tab" aria-selected="${activeView === "overview"}">Overview</button>
+          <button type="button" class="wbs-view-btn ${activeView === "wbs" ? "active" : ""}" data-game-pulse-view="wbs" role="tab" aria-selected="${activeView === "wbs"}">WBS Flow</button>
+        </div>
+      ` : ""}
+    `;
+
+    if (activeView === "wbs") {
+      return heroCardHtml + renderWbsFlowHtml(g);
+    }
+
+    return heroCardHtml + `
 
       <div class="card">
         <div class="card-header">
@@ -2256,14 +2685,21 @@
         .map((k) => String(k || "").trim())
         .filter(Boolean)
     );
+    const parseTSec = (raw) => {
+      if (raw === undefined || raw === null || typeof raw === "boolean") return undefined;
+      const n = Number(raw);
+      return Number.isFinite(n) && n >= 0 ? Number(n.toFixed(3)) : undefined;
+    };
     const byId = new Map();
     for (const p of Array.isArray(basePins) ? basePins : []) {
       if (!p || typeof p.x !== "number" || typeof p.y !== "number") continue;
       const pid = String(p.id || `${p.x}:${p.y}:${p.ts || ""}`);
+      const tSec = parseTSec(p.t_sec);
       byId.set(pid, {
         id: pid,
         x: Math.max(0, Math.min(1, Number(p.x))),
         y: Math.max(0, Math.min(1, Number(p.y))),
+        ...(tSec !== undefined ? { t_sec: tSec } : {}),
         note: String(p.note || "").trim(),
         ts: String(p.ts || ""),
         actor: String(p.actor || "brandon"),
@@ -2280,10 +2716,12 @@
       if (!Number.isFinite(nx) || !Number.isFinite(ny) || !note) continue;
       const pid = String(cmd.command_id || "");
       const existing = byId.get(pid);
+      const tSec = parseTSec(p.t_sec) ?? existing?.t_sec;
       byId.set(pid, {
         id: pid,
         x: Math.max(0, Math.min(1, nx)),
         y: Math.max(0, Math.min(1, ny)),
+        ...(tSec !== undefined ? { t_sec: tSec } : {}),
         note,
         ts: String(cmd.created_at || existing?.ts || ""),
         actor: String(cmd.actor || existing?.actor || "brandon"),
@@ -2349,7 +2787,7 @@
             ${item.note ? `<div class="small" style="color:var(--amber-bright);margin-top:4px;">Note: ${esc(item.note)}</div>` : ""}
           </div>
           <div class="btn-row-3">
-            <button type="button" class="btn btn-sm" data-inspect-review="${esc(item.target_id)}">Inspect</button>
+            <button type="button" class="btn btn-sm" data-inspect-review="${esc(item.target_id)}">${item.video_url ? "📌 Inspect" : "Inspect"}</button>
             <button type="button" class="btn btn-sm btn-green" data-approve-review="${esc(item.target_id)}">Approve</button>
             <button type="button" class="btn btn-sm ${isFeedbackOpen ? "btn-amber" : ""}" data-toggle-feedback="${esc(item.target_id)}">Feedback</button>
           </div>
@@ -3363,6 +3801,16 @@
   }
 
   function updateLightboxToolbarUi() {
+    const isVideo = state.modal?.kind === "lightbox" && state.modal.mediaType === "video";
+    const zoomGrp = $("#lb-zoom-group");
+    const stepGrp = $("#lb-zoom-step-group");
+    const vidGrp = $("#lb-video-tools");
+    const timeline = $("#lb-video-timeline");
+    if (zoomGrp) zoomGrp.classList.toggle("hidden", isVideo);
+    if (stepGrp) stepGrp.classList.toggle("hidden", isVideo);
+    if (vidGrp) vidGrp.classList.toggle("hidden", !isVideo);
+    if (timeline) timeline.classList.toggle("hidden", !isVideo);
+
     const pctEl = $("#lb-zoom-pct");
     if (pctEl) pctEl.textContent = `${Math.round(lbTransform.scale * 100)}%`;
 
@@ -3384,6 +3832,92 @@
     }
     const canvas = $("#lightbox-canvas");
     if (canvas) canvas.classList.toggle("is-pin-mode", pinMode);
+  }
+
+  function formatTimecode(sec) {
+    if (!Number.isFinite(sec) || sec < 0) return "00:00.0";
+    const mins = Math.floor(sec / 60);
+    const rem = sec - mins * 60;
+    const whole = Math.floor(rem);
+    const tenths = Math.floor((rem - whole) * 10 + 1e-6);
+    return `${String(mins).padStart(2, "0")}:${String(whole).padStart(2, "0")}.${tenths}`;
+  }
+
+  function syncVideoLightboxUi() {
+    if (!state.modal || state.modal.kind !== "lightbox" || state.modal.mediaType !== "video") return;
+    const vid = $("#lightbox-video");
+    if (!vid) return;
+    const cur = Number.isFinite(vid.currentTime) ? vid.currentTime : 0;
+    const dur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 0;
+
+    const tcEl = $("#lb-vid-timecode");
+    if (tcEl) tcEl.textContent = `${formatTimecode(cur)} / ${formatTimecode(dur)}`;
+
+    const playBtn = $("#lb-vid-play");
+    if (playBtn) {
+      playBtn.textContent = vid.paused ? "▶ Play" : "❚❚ Pause";
+      playBtn.classList.toggle("is-active", !vid.paused);
+    }
+
+    const pct = dur > 0 ? Math.max(0, Math.min(100, (cur / dur) * 100)) : 0;
+    const fillEl = $("#lb-timeline-fill");
+    const headEl = $("#lb-timeline-playhead");
+    if (fillEl) fillEl.style.width = `${pct.toFixed(3)}%`;
+    if (headEl) headEl.style.left = `${pct.toFixed(3)}%`;
+
+    const layer = $("#lightbox-pins-layer");
+    if (layer) {
+      for (const pinEl of layer.querySelectorAll(".spatial-pin[data-pin-tsec]")) {
+        const pt = Number(pinEl.dataset.pinTsec);
+        const inWindow = !Number.isFinite(pt) || Math.abs(cur - pt) <= 1.2;
+        pinEl.classList.toggle("is-time-hidden", !inWindow);
+      }
+    }
+  }
+
+  function renderVideoTimelineTicks() {
+    const ticksEl = $("#lb-timeline-ticks");
+    const vid = $("#lightbox-video");
+    if (!ticksEl || !state.modal || state.modal.kind !== "lightbox" || state.modal.mediaType !== "video") return;
+    const dur = vid && Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 0;
+    const pins = getActiveLightboxPins();
+    const selId = state.modal.selectedPinId;
+    if (!dur) {
+      ticksEl.innerHTML = "";
+      return;
+    }
+    ticksEl.innerHTML = pins
+      .map((pin, idx) => {
+        if (pin.t_sec === undefined || pin.t_sec === null) return "";
+        const pct = Math.max(0, Math.min(100, (Number(pin.t_sec) / dur) * 100));
+        return `<button type="button" class="lb-timeline-tick ${selId === pin.id ? "is-selected" : ""}" data-seek-pin="${esc(pin.id)}" style="left:${pct.toFixed(3)}%;" title="Pin #${idx + 1} @ ${formatTimecode(pin.t_sec)}: ${esc(pin.note)}" aria-label="Seek to Pin ${idx + 1}"></button>`;
+      })
+      .join("");
+  }
+
+  function seekLightboxVideoAndPulsePin(pin) {
+    if (!pin || state.modal?.kind !== "lightbox" || state.modal.mediaType !== "video") return;
+    const vid = $("#lightbox-video");
+    if (vid && pin.t_sec !== undefined && pin.t_sec !== null && Number.isFinite(Number(pin.t_sec))) {
+      try {
+        vid.pause();
+        vid.currentTime = Math.max(0, Math.min(vid.duration || Infinity, Number(pin.t_sec)));
+      } catch {
+        // ignore seek before metadata
+      }
+    }
+    state.modal.selectedPinId = pin.id;
+    state.modal.pulsingPinId = pin.id;
+    renderLightboxPins();
+    renderVideoTimelineTicks();
+    syncVideoLightboxUi();
+    setTimeout(() => {
+      if (state.modal?.kind === "lightbox" && state.modal.pulsingPinId === pin.id) {
+        state.modal.pulsingPinId = null;
+        const el = document.querySelector(`#lightbox-pins-layer [data-select-pin="${CSS.escape(pin.id)}"]`);
+        if (el) el.classList.remove("is-pulsing");
+      }
+    }, 1400);
   }
 
   function applyLightboxTransform() {
@@ -3629,7 +4163,21 @@
         }
         const x = Number(Math.min(1, Math.max(0, (e.clientX - cRect.left) / cRect.width)).toFixed(4));
         const y = Number(Math.min(1, Math.max(0, (e.clientY - cRect.top) / cRect.height)).toFixed(4));
-        state.modal.draftPin = { x, y, note: state.modal.draftPin?.note || "" };
+        let tSec;
+        if (state.modal.mediaType === "video") {
+          const vid = $("#lightbox-video");
+          if (vid) {
+            try { vid.pause(); } catch { /* ignore */ }
+            tSec = Number((vid.currentTime || 0).toFixed(2));
+            syncVideoLightboxUi();
+          }
+        }
+        state.modal.draftPin = {
+          x,
+          y,
+          ...(tSec !== undefined ? { t_sec: tSec } : {}),
+          note: state.modal.draftPin?.note || "",
+        };
         state.modal.selectedPinId = null;
         renderLightboxPins();
         renderPinPopover();
@@ -3938,6 +4486,12 @@
                     const fbOpen = state.modal.openAnimFeedbackId === anim.id;
                     const draftVal = getDraft(clipTargetId);
                     const durText = anim.duration_s != null ? `${anim.duration_s}s` : "Unity FBX Clip";
+                    const clipPins = getPinsForAsset({
+                      targetId: clipTargetId,
+                      pinTargetId: clipTargetId,
+                      altTargetIds: [clipTargetId, anim.id],
+                      basePins: anim.pins || [],
+                    });
                     return `
                       <article class="anim-card">
                         ${
@@ -3955,6 +4509,7 @@
                             <strong style="font-size:15px;">${esc(anim.name)}</strong>
                             <div class="pill-row">
                               <span class="pill ${clipBadgeCls}">${esc(stageStatusLabel(clipStatus))}</span>
+                              ${clipPins.length ? `<span class="pill pill-amber">📌 ${clipPins.length}</span>` : ""}
                               ${clipCmd ? renderSyncStatusBadge(clipCmd.sync_state) : ""}
                             </div>
                           </div>
@@ -3964,9 +4519,10 @@
                           </div>
                           ${anim.notes ? `<div class="small muted">${esc(anim.notes)}</div>` : ""}
                           ${clipNote ? `<div class="small" style="color:var(--amber-bright);">Your Note: ${esc(clipNote)}</div>` : ""}
-                          <div class="btn-row-2">
-                            <button type="button" class="btn btn-sm btn-green" data-cast-anim-approve="${esc(anim.id)}">Approve</button>
-                            <button type="button" class="btn btn-sm ${fbOpen ? "btn-amber" : "btn-red"}" data-cast-anim-flag="${esc(anim.id)}">Request Changes</button>
+                          <div class="btn-row">
+                            ${anim.video_url ? `<button type="button" class="btn btn-sm btn-amber" data-inspect-cast-anim="${esc(anim.id)}">📌 Inspect &amp; Pin</button>` : ""}
+                            <button type="button" class="btn btn-sm btn-green" style="flex:1;" data-cast-anim-approve="${esc(anim.id)}">Approve</button>
+                            <button type="button" class="btn btn-sm ${fbOpen ? "btn-amber" : "btn-red"}" style="flex:1;" data-cast-anim-flag="${esc(anim.id)}">Request Changes</button>
                           </div>
                           ${
                             fbOpen
@@ -4086,19 +4642,28 @@
     if (!layer || !state.modal || state.modal.kind !== "lightbox") return;
     const pins = getActiveLightboxPins();
     const selId = state.modal.selectedPinId;
+    const pulseId = state.modal.pulsingPinId;
     const draft = state.modal.draftPin;
+    const isVideo = state.modal.mediaType === "video";
+    const vid = isVideo ? $("#lightbox-video") : null;
+    const curTime = vid && Number.isFinite(vid.currentTime) ? vid.currentTime : 0;
 
     const markersHtml = pins
       .map((pin, idx) => {
         const isSelected = selId === pin.id;
+        const isPulsing = pulseId === pin.id;
+        const hasT = isVideo && pin.t_sec !== undefined && pin.t_sec !== null;
+        const isTimeHidden = hasT && Math.abs(curTime - Number(pin.t_sec)) > 1.2;
+        const tcHint = hasT ? ` @ ${formatTimecode(pin.t_sec)}` : "";
         return `
           <button
             type="button"
-            class="spatial-pin ${isSelected ? "is-selected" : ""}"
+            class="spatial-pin ${isSelected ? "is-selected" : ""} ${isPulsing ? "is-pulsing" : ""} ${isTimeHidden ? "is-time-hidden" : ""}"
             data-select-pin="${esc(pin.id)}"
+            ${hasT ? `data-pin-tsec="${esc(pin.t_sec)}"` : ""}
             style="left:${(pin.x * 100).toFixed(4)}%;top:${(pin.y * 100).toFixed(4)}%;"
-            title="Pin #${idx + 1}: ${esc(pin.note)}"
-            aria-label="Pin ${idx + 1}: ${esc(pin.note)}"
+            title="Pin #${idx + 1}${tcHint}: ${esc(pin.note)}"
+            aria-label="Pin ${idx + 1}${tcHint}: ${esc(pin.note)}"
           >${idx + 1}</button>
         `;
       })
@@ -4128,11 +4693,12 @@
     const nextNum = pins.length + 1;
     const pctX = Math.round(draft.x * 100);
     const pctY = Math.round(draft.y * 100);
+    const tcStr = draft.t_sec !== undefined && draft.t_sec !== null ? ` · @ ${formatTimecode(draft.t_sec)}` : "";
 
     pop.innerHTML = `
       <form id="lb-pin-form" class="pin-popover-form">
         <div class="pin-popover-head">
-          <strong>Pin #${nextNum} at (${pctX}%, ${pctY}%)</strong>
+          <strong>Pin #${nextNum} at (${pctX}%, ${pctY}%)${esc(tcStr)}</strong>
           <button type="button" class="btn btn-ghost btn-sm" id="lb-pin-cancel-btn">Cancel</button>
         </div>
         <input
@@ -4159,10 +4725,12 @@
     subtitle,
     fullUrl = "",
     thumbUrl = "",
+    videoUrl = "",
     spoilerClass,
     basePins = [],
     returnToCast = null,
   }) {
+    const isVideo = Boolean(videoUrl);
     const resolvedUrl = fullUrl || thumbUrl || "";
     const existingPins = getPinsForAsset({
       targetId,
@@ -4172,23 +4740,26 @@
     });
     state.modal = {
       kind: "lightbox",
+      mediaType: isVideo ? "video" : "image",
       targetId,
       pinTargetId: pinTargetId || targetId,
       altTargetIds: Array.isArray(altTargetIds) ? altTargetIds : [],
       targetType,
       title,
       subtitle,
+      videoUrl,
       spoilerClass,
       basePins: Array.isArray(basePins) ? basePins : [],
       feedbackOpen: false,
       pinMode: true,
       draftPin: null,
       selectedPinId: existingPins.length ? existingPins[existingPins.length - 1].id : null,
+      pulsingPinId: null,
       pinsTrayOpen: existingPins.length > 0,
       returnToCast,
     };
 
-    $("#lightbox-title").textContent = title || "Inspect Asset";
+    $("#lightbox-title").textContent = title || (isVideo ? "Inspect Video" : "Inspect Asset");
     $("#lightbox-meta").innerHTML = `
       ${spoilerClass ? `<span class="pill ${spoilerClass === "Internal" ? "pill-red" : "pill-blue"}">${esc(spoilerClass)}</span>` : ""}
       <span class="pill pill-muted mono" id="lightbox-dims">Loading…</span>
@@ -4212,58 +4783,108 @@
     }
 
     const img = $("#lightbox-img");
-    const handleImgLoaded = () => {
-      if (!state.modal || state.modal.kind !== "lightbox") return;
-      const nw = img.naturalWidth || 0;
-      const nh = img.naturalHeight || 0;
-      if (!nw || !nh) return;
-      lbTransform.naturalW = nw;
-      lbTransform.naturalH = nh;
-      const dimsEl = $("#lightbox-dims");
-      if (dimsEl) dimsEl.textContent = `${nw} × ${nh}`;
-      if (canvas) {
-        canvas.style.width = `${nw}px`;
-        canvas.style.height = `${nh}px`;
-        canvas.style.opacity = "1";
-      }
-      fitLightboxToStage();
-    };
+    const vid = $("#lightbox-video");
 
-    img.onload = handleImgLoaded;
-    img.onerror = () => {
-      if (thumbUrl && img.src !== thumbUrl && !img.dataset.fallbackTried) {
-        img.dataset.fallbackTried = "1";
-        img.src = thumbUrl;
-        return;
+    if (isVideo && vid) {
+      img.classList.add("hidden");
+      img.removeAttribute("src");
+      vid.classList.remove("hidden");
+      if (thumbUrl) vid.poster = thumbUrl;
+      else vid.removeAttribute("poster");
+
+      if (vid.dataset.vidBound !== "1") {
+        vid.dataset.vidBound = "1";
+        vid.addEventListener("loadedmetadata", () => {
+          if (!state.modal || state.modal.kind !== "lightbox" || state.modal.mediaType !== "video") return;
+          const vw = vid.videoWidth || 1280;
+          const vh = vid.videoHeight || 720;
+          lbTransform.naturalW = vw;
+          lbTransform.naturalH = vh;
+          const dimsEl = $("#lightbox-dims");
+          const durStr = Number.isFinite(vid.duration) ? ` · ${formatTimecode(vid.duration)}` : "";
+          if (dimsEl) dimsEl.textContent = `${vw} × ${vh}${durStr}`;
+          if (canvas) {
+            canvas.style.width = `${vw}px`;
+            canvas.style.height = `${vh}px`;
+            canvas.style.opacity = "1";
+          }
+          fitLightboxToStage();
+          renderVideoTimelineTicks();
+          syncVideoLightboxUi();
+        });
+        vid.addEventListener("timeupdate", syncVideoLightboxUi);
+        vid.addEventListener("seeked", syncVideoLightboxUi);
+        vid.addEventListener("play", syncVideoLightboxUi);
+        vid.addEventListener("pause", syncVideoLightboxUi);
+        vid.addEventListener("ended", syncVideoLightboxUi);
       }
-      const dimsEl = $("#lightbox-dims");
-      if (dimsEl) dimsEl.textContent = "Image unavailable";
-    };
-    delete img.dataset.fallbackTried;
-    img.style.display = "";
-    img.src = resolvedUrl;
-    img.alt = title || "";
+      vid.src = videoUrl;
+      try { vid.load(); } catch { /* ignore */ }
+    } else {
+      if (vid) {
+        try { vid.pause(); } catch { /* ignore */ }
+        vid.classList.add("hidden");
+        vid.removeAttribute("src");
+      }
+      img.classList.remove("hidden");
+      const handleImgLoaded = () => {
+        if (!state.modal || state.modal.kind !== "lightbox") return;
+        const nw = img.naturalWidth || 0;
+        const nh = img.naturalHeight || 0;
+        if (!nw || !nh) return;
+        lbTransform.naturalW = nw;
+        lbTransform.naturalH = nh;
+        const dimsEl = $("#lightbox-dims");
+        if (dimsEl) dimsEl.textContent = `${nw} × ${nh}`;
+        if (canvas) {
+          canvas.style.width = `${nw}px`;
+          canvas.style.height = `${nh}px`;
+          canvas.style.opacity = "1";
+        }
+        fitLightboxToStage();
+      };
+
+      img.onload = handleImgLoaded;
+      img.onerror = () => {
+        if (thumbUrl && img.src !== thumbUrl && !img.dataset.fallbackTried) {
+          img.dataset.fallbackTried = "1";
+          img.src = thumbUrl;
+          return;
+        }
+        const dimsEl = $("#lightbox-dims");
+        if (dimsEl) dimsEl.textContent = "Image unavailable";
+      };
+      delete img.dataset.fallbackTried;
+      img.style.display = "";
+      img.src = resolvedUrl;
+      img.alt = title || "";
+
+      if (img.complete && img.naturalWidth > 0) {
+        requestAnimationFrame(handleImgLoaded);
+      } else {
+        requestAnimationFrame(() => fitLightboxToStage());
+      }
+    }
 
     renderLightboxPins();
     renderPinPopover();
     renderLightboxFooter();
     updateLightboxToolbarUi();
-    $("#lightbox-modal").classList.remove("hidden");
-
-    if (img.complete && img.naturalWidth > 0) {
-      requestAnimationFrame(handleImgLoaded);
-    } else {
-      requestAnimationFrame(() => fitLightboxToStage());
+    if (isVideo) {
+      renderVideoTimelineTicks();
+      syncVideoLightboxUi();
     }
+    $("#lightbox-modal").classList.remove("hidden");
   }
 
   function renderLightboxFooter() {
     if (!state.modal || state.modal.kind !== "lightbox") return;
     const footer = $("#lightbox-footer");
-    const { targetId, feedbackOpen, pinsTrayOpen, selectedPinId } = state.modal;
+    const { targetId, feedbackOpen, pinsTrayOpen, selectedPinId, mediaType } = state.modal;
     const latest = getLatestCommandFor(targetId, new Set(["APPROVE", "REQUEST_CHANGES", "COMMENT"]));
     const draft = getDraft(targetId);
     const pins = getActiveLightboxPins();
+    const isVideo = mediaType === "video";
 
     const pinsRowsHtml = pins.length
       ? pins
@@ -4272,12 +4893,14 @@
             const pctY = Math.round(pin.y * 100);
             const ageStr = pin.ts ? formatRelativeAge(toMs(pin.ts)) : "";
             const isSel = selectedPinId === pin.id;
+            const hasT = pin.t_sec !== undefined && pin.t_sec !== null;
             return `
               <button type="button" class="pin-row ${isSel ? "is-selected" : ""}" data-select-pin="${esc(pin.id)}">
                 <span class="pin-badge-num">${idx + 1}</span>
                 <span class="pin-row-body">
                   <span class="small" style="font-weight:650;">${esc(pin.note)}</span>
                   <span class="pin-row-meta">
+                    ${hasT ? `<span class="pill pill-amber mono" style="padding:1px 6px;min-height:auto;font-size:11px;">@ ${esc(formatTimecode(pin.t_sec))}</span>` : ""}
                     <span class="mono">(${pctX}%, ${pctY}%)</span>
                     <span>· ${esc(pin.actor || "brandon")}</span>
                     ${ageStr ? `<span>· ${esc(ageStr)}</span>` : ""}
@@ -4288,7 +4911,7 @@
             `;
           })
           .join("")
-      : `<div class="small muted" style="padding:4px 2px;">No pins yet — tap anywhere on the image to drop Pin #1.</div>`;
+      : `<div class="small muted" style="padding:4px 2px;">No pins yet — tap anywhere on the ${isVideo ? "video frame" : "image"} to drop Pin #1.</div>`;
 
     footer.innerHTML = `
       <div class="pins-tray">
@@ -4633,18 +5256,37 @@
       renderLightboxPins();
       renderPinPopover();
       renderLightboxFooter();
+      if (state.modal.mediaType === "video") {
+        renderVideoTimelineTicks();
+        syncVideoLightboxUi();
+      }
     } else if (state.modal.kind === "reader") renderReaderFooter();
     else if (state.modal.kind === "cast") renderCastModal();
     else if (state.modal.kind === "playtest") renderPlaytestModal();
   }
 
+  function pauseLightboxVideo() {
+    const vid = $("#lightbox-video");
+    if (vid) {
+      try {
+        vid.pause();
+        vid.removeAttribute("src");
+        vid.load();
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+  }
+
   function closeModal() {
     if (state.modal && state.modal.kind === "lightbox" && state.modal.returnToCast) {
       const ret = state.modal.returnToCast;
+      pauseLightboxVideo();
       $("#lightbox-modal").classList.add("hidden");
       openCastModal(ret.charId, ret.stage);
       return;
     }
+    pauseLightboxVideo();
     pauseCastVideos();
     state.modal = null;
     $("#lightbox-modal").classList.add("hidden");
@@ -4696,9 +5338,87 @@
         return;
       }
 
+      const toggleHorizonBtn = ev.target.closest("[data-toggle-horizon]");
+      if (toggleHorizonBtn) {
+        const hk = toggleHorizonBtn.dataset.toggleHorizon;
+        if (state.expandedHorizons.has(hk)) state.expandedHorizons.delete(hk);
+        else state.expandedHorizons.add(hk);
+        renderPulse();
+        return;
+      }
+
+      const toggleDominoBtn = ev.target.closest("[data-toggle-domino]");
+      if (toggleDominoBtn) {
+        const dk = toggleDominoBtn.dataset.toggleDomino;
+        if (state.expandedDominoIds.has(dk)) state.expandedDominoIds.delete(dk);
+        else state.expandedDominoIds.add(dk);
+        renderPulse();
+        return;
+      }
+
+      const jumpWbsBtn = ev.target.closest("[data-jump-wbs]");
+      if (jumpWbsBtn) {
+        const gKey = jumpWbsBtn.dataset.jumpWbs || state.pulseSubTab;
+        const nodeId = jumpWbsBtn.dataset.wbsNodeId;
+        if (gKey && PULSE_SUBTABS.some((s) => s.id === gKey)) {
+          state.pulseSubTab = gKey;
+        }
+        state.gamePulseView = "wbs";
+        if (nodeId) {
+          state.selectedWbsNode = nodeId;
+          const nodeObj = findWbsNodeInPulse(state.pulseSubTab, nodeId);
+          if (nodeObj && nodeObj.wbs) {
+            const wNum = Number(String(nodeObj.wbs).split(".")[0]);
+            if (Number.isFinite(wNum)) state.openWbsWaves.add(wNum);
+          }
+          state.pendingScrollSelector = `[data-wbs-node="${CSS.escape(nodeId)}"]`;
+        }
+        renderPulse();
+        applyPendingScrollHighlight();
+        return;
+      }
+
+      const gameViewBtn = ev.target.closest("[data-game-pulse-view]");
+      if (gameViewBtn) {
+        state.gamePulseView = gameViewBtn.dataset.gamePulseView === "wbs" ? "wbs" : "overview";
+        renderPulse();
+        return;
+      }
+
+      if (ev.target.closest("#toggle-wbs-critical")) {
+        state.wbsCriticalOnly = !state.wbsCriticalOnly;
+        renderPulse();
+        return;
+      }
+
+      if (ev.target.closest("#clear-wbs-selection")) {
+        state.selectedWbsNode = null;
+        renderPulse();
+        return;
+      }
+
+      const wbsWaveBtn = ev.target.closest("[data-toggle-wbs-wave]");
+      if (wbsWaveBtn) {
+        const wNum = Number(wbsWaveBtn.dataset.toggleWbsWave);
+        if (state.openWbsWaves.has(wNum)) state.openWbsWaves.delete(wNum);
+        else state.openWbsWaves.add(wNum);
+        renderPulse();
+        return;
+      }
+
       const actionBtn = ev.target.closest("[data-action-target]");
       if (actionBtn) {
         navigateToTarget(actionBtn.dataset.actionTarget);
+        return;
+      }
+
+      const wbsNodeEl = ev.target.closest("[data-wbs-node]");
+      if (wbsNodeEl && !ev.target.closest("[data-action-target], [data-jump-wbs]")) {
+        const nid = wbsNodeEl.dataset.wbsNode;
+        state.selectedWbsNode = state.selectedWbsNode === nid ? null : nid;
+        const g = state.views.pulse?.games?.[state.pulseSubTab];
+        if (g) applyWbsChainHighlight(g, state.selectedWbsNode);
+        if (wbsNodeEl.closest(".wbs-mobile-accordion")) renderPulse();
         return;
       }
 
@@ -4944,6 +5664,32 @@
           target_version: "v1",
           payload: { decision: "approved", target_type: "animation_clip", character_id: state.modal.charId, clip_id: animId },
         });
+        return;
+      }
+
+      const inspectAnimBtn = ev.target.closest("[data-inspect-cast-anim]");
+      if (inspectAnimBtn && state.modal?.kind === "cast") {
+        const animId = inspectAnimBtn.dataset.inspectCastAnim;
+        const ch = findWorldCast(state.modal.charId);
+        const stages = ch ? getCastStages(ch) : null;
+        const anim = stages && Array.isArray(stages.s3?.animations) ? stages.s3.animations.find((a) => String(a.id) === String(animId)) : null;
+        if (ch && anim && anim.video_url) {
+          pauseCastVideos();
+          const clipTargetId = `cast:${ch.id}:s3:${anim.id}`;
+          openLightboxModal({
+            targetId: clipTargetId,
+            pinTargetId: clipTargetId,
+            altTargetIds: [clipTargetId, anim.id],
+            targetType: "animation_clip",
+            title: `${ch.name || ch.id} · ${anim.name}`,
+            subtitle: anim.notes || "Stage 3 Motion Clip",
+            videoUrl: anim.video_url,
+            thumbUrl: anim.poster_url || "",
+            spoilerClass: ch.spoiler_safe === false ? "Internal" : "Window A",
+            basePins: Array.isArray(anim.pins) ? anim.pins : [],
+            returnToCast: { charId: ch.id, stage: "s3" },
+          });
+        }
         return;
       }
 
@@ -5197,6 +5943,58 @@
         zoomLightboxByFactor(1.25);
         return;
       }
+      if (ev.target.closest("#lb-vid-play") && state.modal?.kind === "lightbox" && state.modal.mediaType === "video") {
+        const vid = $("#lightbox-video");
+        if (vid) {
+          if (vid.paused) vid.play().catch(() => {});
+          else vid.pause();
+        }
+        return;
+      }
+      if (ev.target.closest("#lb-vid-step-back") && state.modal?.kind === "lightbox" && state.modal.mediaType === "video") {
+        const vid = $("#lightbox-video");
+        if (vid) {
+          vid.pause();
+          vid.currentTime = Math.max(0, (vid.currentTime || 0) - 1 / 30);
+          syncVideoLightboxUi();
+        }
+        return;
+      }
+      if (ev.target.closest("#lb-vid-step-fwd") && state.modal?.kind === "lightbox" && state.modal.mediaType === "video") {
+        const vid = $("#lightbox-video");
+        if (vid) {
+          vid.pause();
+          const dur = Number.isFinite(vid.duration) ? vid.duration : Infinity;
+          vid.currentTime = Math.min(dur, (vid.currentTime || 0) + 1 / 30);
+          syncVideoLightboxUi();
+        }
+        return;
+      }
+      const seekPinBtn = ev.target.closest("[data-seek-pin]");
+      if (seekPinBtn && state.modal?.kind === "lightbox" && state.modal.mediaType === "video") {
+        const pid = seekPinBtn.dataset.seekPin;
+        const pinObj = getActiveLightboxPins().find((p) => p.id === pid);
+        if (pinObj) {
+          state.modal.pinsTrayOpen = true;
+          seekLightboxVideoAndPulsePin(pinObj);
+          renderLightboxFooter();
+        }
+        return;
+      }
+      const timelineTrack = ev.target.closest("#lb-timeline-track");
+      if (timelineTrack && !ev.target.closest("[data-seek-pin]") && state.modal?.kind === "lightbox" && state.modal.mediaType === "video") {
+        const vid = $("#lightbox-video");
+        if (vid && Number.isFinite(vid.duration) && vid.duration > 0) {
+          const rect = timelineTrack.getBoundingClientRect();
+          if (rect.width > 0) {
+            const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+            vid.pause();
+            vid.currentTime = ratio * vid.duration;
+            syncVideoLightboxUi();
+          }
+        }
+        return;
+      }
       if (ev.target.closest("#lb-pin-mode-btn") && state.modal?.kind === "lightbox") {
         state.modal.pinMode = !state.modal.pinMode;
         if (!state.modal.pinMode && state.modal.draftPin) {
@@ -5225,10 +6023,15 @@
         const pinObj = pins.find((p) => p.id === pid);
         state.modal.selectedPinId = pid;
         state.modal.pinsTrayOpen = true;
-        renderLightboxPins();
-        renderLightboxFooter();
-        if (pinObj && selectPinBtn.closest("#lb-pins-tray-list")) {
-          focusLightboxOnPin(pinObj);
+        if (pinObj && state.modal.mediaType === "video") {
+          seekLightboxVideoAndPulsePin(pinObj);
+          renderLightboxFooter();
+        } else {
+          renderLightboxPins();
+          renderLightboxFooter();
+          if (pinObj && selectPinBtn.closest("#lb-pins-tray-list")) {
+            focusLightboxOnPin(pinObj);
+          }
         }
         const escPid = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(pid) : pid.replace(/"/g, '\\"');
         const trayRow = document.querySelector(`#lb-pins-tray-list [data-select-pin="${escPid}"]`);
@@ -5329,6 +6132,9 @@
         if (!draft) return;
         const x = Number(draft.x.toFixed(4));
         const y = Number(draft.y.toFixed(4));
+        const tSec = draft.t_sec !== undefined && draft.t_sec !== null && Number.isFinite(Number(draft.t_sec))
+          ? Number(Number(draft.t_sec).toFixed(2))
+          : undefined;
         const pinTargetId = state.modal.pinTargetId || state.modal.targetId;
         state.modal.draftPin = null;
         state.modal.pinsTrayOpen = true;
@@ -5336,7 +6142,7 @@
           type: "pin_comment",
           target_id: pinTargetId,
           target_version: "v1",
-          payload: { x, y, note },
+          payload: { x, y, ...(tSec !== undefined ? { t_sec: tSec } : {}), note },
         });
         const pinsNow = getActiveLightboxPins();
         if (pinsNow.length) {
@@ -5345,6 +6151,10 @@
         renderLightboxPins();
         renderPinPopover();
         renderLightboxFooter();
+        if (state.modal.mediaType === "video") {
+          renderVideoTimelineTicks();
+          syncVideoLightboxUi();
+        }
         void submitPromise;
         return;
       }
@@ -5439,6 +6249,26 @@
       retryBtn.addEventListener("click", () => retryOutboxSync());
     }
 
+    // WBS hover chain highlight (desktop)
+    const pulsePanel = $("#tab-pulse");
+    if (pulsePanel) {
+      pulsePanel.addEventListener("mouseover", (ev) => {
+        if (state.gamePulseView !== "wbs") return;
+        const nodeEl = ev.target.closest(".wbs-desktop-board [data-wbs-node]");
+        if (!nodeEl) return;
+        const g = state.views.pulse?.games?.[state.pulseSubTab];
+        if (g) applyWbsChainHighlight(g, nodeEl.dataset.wbsNode);
+      });
+      pulsePanel.addEventListener("mouseout", (ev) => {
+        if (state.gamePulseView !== "wbs") return;
+        const nodeEl = ev.target.closest(".wbs-desktop-board [data-wbs-node]");
+        if (!nodeEl) return;
+        if (ev.relatedTarget && nodeEl.contains(ev.relatedTarget)) return;
+        const g = state.views.pulse?.games?.[state.pulseSubTab];
+        if (g) applyWbsChainHighlight(g, state.selectedWbsNode || null);
+      });
+    }
+
     // Pinch-to-zoom, pan & spatial click-to-pin gestures for Lightbox
     bindLightboxGestures($("#lightbox-stage"));
 
@@ -5455,6 +6285,10 @@
     window.addEventListener("resize", () => {
       if (state.modal?.kind === "lightbox" && lbTransform.mode === "fit" && !state.modal.draftPin && lbTransform.naturalW > 0) {
         fitLightboxToStage();
+      }
+      if (state.tab === "pulse" && state.gamePulseView === "wbs") {
+        const g = state.views.pulse?.games?.[state.pulseSubTab];
+        if (g && g.wbs) drawWbsConnectors(g);
       }
     });
   }

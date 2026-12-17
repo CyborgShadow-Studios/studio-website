@@ -565,6 +565,8 @@ async function handlePostCommand(env, request, url) {
   }
   if (type === "pin_comment") {
     const p = body.payload;
+    const hasTSec = p && typeof p === "object" && p.t_sec !== undefined && p.t_sec !== null;
+    const validTSec = !hasTSec || (typeof p.t_sec === "number" && Number.isFinite(p.t_sec) && p.t_sec >= 0);
     if (
       !p ||
       typeof p !== "object" ||
@@ -577,11 +579,15 @@ async function handlePostCommand(env, request, url) {
       !Number.isFinite(p.y) ||
       p.y < 0 ||
       p.y > 1 ||
+      !validTSec ||
       typeof p.note !== "string" ||
       !p.note.trim()
     ) {
       return secure(
-        Response.json({ ok: false, error: "pin_comment requires payload { x: 0..1, y: 0..1, note }" }, { status: 400 })
+        Response.json(
+          { ok: false, error: "pin_comment requires payload { x: 0..1, y: 0..1, note, optional t_sec >= 0 }" },
+          { status: 400 }
+        )
       );
     }
   }
