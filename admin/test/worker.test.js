@@ -4,7 +4,7 @@ import worker, { makeSession, resetDataCache } from "../src/index.js";
 
 const env = {
   ORIGIN: "https://cyborgshadow.com", ALLOWED_GITHUB_ID: "4975019", GITHUB_CLIENT_ID: "cid",
-  GITHUB_CLIENT_SECRET: "csecret", SESSION_SECRET: "s".repeat(40), DATA_REPO: "CyborgShadow/brain-data", DATA_TOKEN: "tok",
+  GITHUB_CLIENT_SECRET: "csecret", SESSION_SECRET: "s".repeat(40), DATA_REPO: "CyborgShadow-Studios/studio-portal-data", DATA_TOKEN: "tok",
   ASSETS: { fetch: async (req) => new Response("asset:" + new URL(req.url).pathname, { headers: { "Content-Type": "text/html" } }) },
 };
 const req = (path, cookie) => new Request("https://cyborgshadow.com" + path, { headers: cookie ? { Cookie: cookie } : {} });

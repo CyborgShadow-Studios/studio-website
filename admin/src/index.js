@@ -720,7 +720,7 @@ export async function loadDirector(env, now = Date.now()) {
     directorSynced: Boolean(director),
     base: brain.base ?? null,
     projects: Array.isArray(brain.projects) ? brain.projects : [],
-    ...(director ? {} : { note: "director.json has not been synced to CyborgShadow/brain-data yet" }),
+    ...(director ? {} : { note: "director.json has not been synced to CyborgShadow-Studios/studio-portal-data yet" }),
   });
   directorCache = { at: now, body };
   return body;

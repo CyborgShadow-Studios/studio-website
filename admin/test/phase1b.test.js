@@ -8,7 +8,7 @@ const env = {
   GITHUB_CLIENT_ID: "cid",
   GITHUB_CLIENT_SECRET: "csecret",
   SESSION_SECRET: "s".repeat(40),
-  DATA_REPO: "CyborgShadow/brain-data",
+  DATA_REPO: "CyborgShadow-Studios/studio-portal-data",
   DATA_TOKEN: "tok",
   ASSETS: {
     fetch: async (req) => {

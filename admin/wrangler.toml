@@ -18,11 +18,11 @@ not_found_handling = "none"
 [vars]
 ORIGIN = "https://cyborgshadow.com"
 ALLOWED_GITHUB_ID = "4975019"    # CyborgShadow's numeric GitHub id (logins can be renamed, ids can't)
-DATA_REPO = "CyborgShadow/brain-data"
+DATA_REPO = "CyborgShadow-Studios/studio-portal-data"
 GITHUB_CLIENT_ID = "Ov23lia0zJ5POSoP1miu"
 
 # Secrets, set once in the Cloudflare dashboard (Worker > Settings > Variables and Secrets)
 # or with `npx wrangler secret put NAME`:
 #   GITHUB_CLIENT_SECRET  the OAuth app's client secret
 #   SESSION_SECRET        optional, 32+ random bytes; defaults to a key derived from GITHUB_CLIENT_SECRET
-#   DATA_TOKEN            fine-grained PAT, read-only Contents on CyborgShadow/brain-data
+#   DATA_TOKEN            fine-grained PAT, read-only Contents on CyborgShadow-Studios/studio-portal-data
