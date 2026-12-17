@@ -1669,6 +1669,28 @@
     return "pill-amber";
   }
 
+  const SPECIALIST_META = {
+    "art-lead-animator": { icon: "🎨", cls: "pill-violet" },
+    "modeler": { icon: "🧱", cls: "pill-amber" },
+    "audio-director": { icon: "🎵", cls: "pill-blue" },
+    "copywriter": { icon: "✍️", cls: "pill-amber" },
+    "narrative-designer": { icon: "📖", cls: "pill-violet" },
+    "ux-designer": { icon: "🧭", cls: "pill-blue" },
+    "economist": { icon: "⚖️", cls: "pill-green" },
+    "game-qa": { icon: "🧪", cls: "pill-green" },
+    "build-engineer": { icon: "⚙️", cls: "pill-muted" },
+    "vfx-lighting": { icon: "✨", cls: "pill-amber" },
+    "release-manager": { icon: "🚀", cls: "pill-blue" },
+    "producer": { icon: "🎬", cls: "pill-violet" },
+  };
+
+  function renderSpecialistBadgeHtml(specialist) {
+    const key = String(specialist || "").trim();
+    if (!key) return "";
+    const meta = SPECIALIST_META[key] || { icon: "👤", cls: "pill-muted" };
+    return `<span class="pill ${meta.cls} mono specialist-badge" title="Specialist: ${esc(key)}">${meta.icon} ${esc(key)}</span>`;
+  }
+
   function findWbsNodeInPulse(gameKey, nodeId) {
     const g = state.views.pulse?.games?.[gameKey];
     if (!g || !g.wbs || !Array.isArray(g.wbs.waves)) return null;
@@ -1693,6 +1715,7 @@
           ${gameCode}
           ${wbsPill}
           ${prio}
+          ${renderSpecialistBadgeHtml(item.specialist)}
           ${daysBadge}
           <span class="small muted">${esc(item.pillar || item.detail || "")}</span>
         </div>
@@ -1841,7 +1864,7 @@
                 <span class="pill pill-muted mono pipeline-elapsed">⏱ ${esc(elapsed)}</span>
               </div>
               <div class="pipeline-run-meta">
-                <span class="pill pill-blue">${esc(item.agent || "studio_ai")}</span>
+                ${renderSpecialistBadgeHtml(item.specialist || item.agent || "studio_ai")}
                 ${item.branch ? `<code class="pipeline-branch mono">${esc(item.branch)}</code>` : ""}
                 ${item.step ? `<span class="small muted pipeline-step">${esc(item.step)}</span>` : ""}
               </div>
@@ -1857,6 +1880,7 @@
               <span class="pill pill-blue mono">${esc(item.wbs || item.id)}</span>
               ${isStudio && item.game_code ? `<span class="pill pill-amber mono">${esc(item.game_code)}</span>` : ""}
               <span class="pill ${priorityPillClass(item.priority)} mono">${esc(item.priority)}</span>
+              ${renderSpecialistBadgeHtml(item.specialist)}
               <span class="pipeline-tray-title">${esc(item.title)}</span>
             </div>
             <div class="pill-row">
@@ -1875,6 +1899,7 @@
               <div class="pipeline-tray-left">
                 <span class="pill pill-green mono">${esc(item.wbs || item.id)}</span>
                 ${isStudio && item.game_code ? `<span class="pill pill-amber mono">${esc(item.game_code)}</span>` : ""}
+                ${renderSpecialistBadgeHtml(item.specialist)}
                 <span class="pipeline-tray-title">${esc(item.title)}</span>
               </div>
               <div class="pill-row">
@@ -2435,7 +2460,10 @@
                             </div>
                             <div class="wbs-node-title">${esc(n.title)}</div>
                             <div class="wbs-node-foot">
-                              <span class="small mono muted">${n.unblocks_count > 0 ? `🔥 ${n.unblocks_count}` : n.is_blocked ? `⏳ ${n.blocked_by.length}` : "⚡"}</span>
+                              <div class="pill-row">
+                                <span class="small mono muted">${n.unblocks_count > 0 ? `🔥 ${n.unblocks_count}` : n.is_blocked ? `⏳ ${n.blocked_by.length}` : "⚡"}</span>
+                                ${renderSpecialistBadgeHtml(n.specialist)}
+                              </div>
                               ${n.action_target ? `<button type="button" class="wbs-open-btn" data-action-target="${esc(n.action_target)}">Open ›</button>` : ""}
                             </div>
                           </div>
@@ -2476,6 +2504,7 @@
                             <div class="pill-row">
                               <span class="pill pill-muted mono">${esc(n.wbs)}</span>
                               <span class="pill ${n.priority === "P0" ? "pill-red" : n.priority === "P1" ? "pill-amber" : "pill-muted"} mono">${esc(n.priority)}</span>
+                              ${renderSpecialistBadgeHtml(n.specialist)}
                               <span class="wbs-status-tag">${esc(stLbl)}</span>
                             </div>
                             <span class="small muted">${esc(n.owner)}</span>
@@ -3782,6 +3811,7 @@
                     <span class="pill pill-muted mono">${esc(w.id)}</span>
                     <span class="pill pill-blue mono">${esc(gCode)}</span>
                     <span class="pill ${w.priority === "P0" ? "pill-red" : w.priority === "P1" ? "pill-amber" : "pill-muted"} mono">${esc(w.priority)}</span>
+                    ${renderSpecialistBadgeHtml(w.specialist)}
                     <span class="pill pill-muted">${esc(w.pillar)}</span>
                   </div>
                   <div class="pill-row">
