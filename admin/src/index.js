@@ -29,6 +29,9 @@ const COMMAND_TYPES = new Set([
   "APPROVE_GATE",
   "QA_VOTE",
   "toggle_asset_use",
+  "log_playtest",
+  "resolve_prd_decision",
+  "update_work_item",
 ]);
 const COMMANDS_LOCAL_MESSAGE =
   "Saved on device. Grant Contents: Read & Write on DATA_TOKEN to sync directly to GitHub.";

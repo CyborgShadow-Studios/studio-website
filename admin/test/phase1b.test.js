@@ -514,3 +514,93 @@ test("POST /admin/api/commands accepts toggle_asset_use", async () => {
     globalThis.fetch = prevFetch;
   }
 });
+
+test("POST /admin/api/commands accepts log_playtest, resolve_prd_decision, and update_work_item and busts caches", async () => {
+  const prevFetch = globalThis.fetch;
+  const prevCaches = globalThis.caches;
+  const cmdPath = currentMonthPath();
+  const savedRecords = [];
+  const deletedUrls = [];
+
+  globalThis.caches = {
+    default: {
+      match: async () => undefined,
+      put: async () => {},
+      delete: async (req) => {
+        deletedUrls.push(req.url);
+        return true;
+      },
+    },
+  };
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith(`/contents/${cmdPath}`)) {
+      if (!init?.method || init.method === "GET") {
+        return new Response("Not Found", { status: 404 });
+      }
+      if (init.method === "PUT") {
+        const body = JSON.parse(init.body);
+        const line = Buffer.from(body.content, "base64").toString("utf8").trim().split("\n").pop();
+        savedRecords.push(JSON.parse(line));
+        return Response.json({ content: { name: cmdPath } }, { status: 200 });
+      }
+    }
+    throw new Error("unexpected fetch " + url);
+  };
+
+  try {
+    const headers = await authedHeaders({ "Content-Type": "application/json", Origin: "https://cyborgshadow.com" });
+    const cases = [
+      {
+        command_id: "cmd-pt-1",
+        type: "log_playtest",
+        target_id: "tc-2d",
+        target_version: "v1",
+        payload: { game: "tc-2d", track: "director", status: "in_progress", build_tested: "v38", notes: "Deck check" },
+      },
+      {
+        command_id: "cmd-dec-1",
+        type: "resolve_prd_decision",
+        target_id: "dec-t1-inspectview",
+        target_version: "v1",
+        payload: { decision_id: "dec-t1-inspectview", chosen: "brand_6_curios" },
+      },
+      {
+        command_id: "cmd-wi-1",
+        type: "update_work_item",
+        target_id: "T1-P0-01",
+        target_version: "v1",
+        payload: { item_id: "T1-P0-01", status: "done" },
+      },
+    ];
+
+    for (const c of cases) {
+      const res = await worker.fetch(
+        new Request("https://cyborgshadow.com/admin/api/commands", {
+          method: "POST",
+          headers,
+          body: JSON.stringify(c),
+        }),
+        env
+      );
+      assert.equal(res.status, 200, c.type);
+      const j = await res.json();
+      assert.equal(j.ok, true);
+      assert.equal(j.synced, "github");
+      assert.equal(j.command_id, c.command_id);
+    }
+
+    assert.equal(savedRecords.length, 3);
+    assert.equal(savedRecords[0].type, "log_playtest");
+    assert.equal(savedRecords[0].payload.status, "in_progress");
+    assert.equal(savedRecords[1].type, "resolve_prd_decision");
+    assert.equal(savedRecords[1].payload.chosen, "brand_6_curios");
+    assert.equal(savedRecords[2].type, "update_work_item");
+    assert.equal(savedRecords[2].payload.status, "done");
+    assert.ok(deletedUrls.includes("https://cyborgshadow.com/admin/api/views/qa"));
+    assert.ok(deletedUrls.includes("https://cyborgshadow.com/admin/api/views/review"));
+    assert.ok(deletedUrls.includes("https://cyborgshadow.com/admin/api/views/pulse"));
+  } finally {
+    globalThis.fetch = prevFetch;
+    globalThis.caches = prevCaches;
+  }
+});
