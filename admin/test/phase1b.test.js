@@ -768,3 +768,60 @@ test("POST /admin/api/commands accepts pin_comment with optional finite t_sec >=
     globalThis.fetch = prevFetch;
   }
 });
+
+test("POST /admin/api/commands accepts set_game_paused and validates payload", async () => {
+  const prevFetch = globalThis.fetch;
+  const cmdPath = currentMonthPath();
+  let savedRecord = null;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith(`/contents/${cmdPath}`)) {
+      if (!init?.method || init.method === "GET") {
+        return new Response("Not Found", { status: 404 });
+      }
+      if (init.method === "PUT") {
+        const putBody = JSON.parse(init.body);
+        const decoded = Buffer.from(putBody.content, "base64").toString("utf8").trim().split("\n");
+        savedRecord = JSON.parse(decoded[decoded.length - 1]);
+        return Response.json({ content: { name: cmdPath } }, { status: 201 });
+      }
+    }
+    throw new Error("unexpected fetch " + url);
+  };
+  try {
+    const headers = await authedHeaders({
+      "Content-Type": "application/json",
+      Origin: "https://cyborgshadow.com",
+      "Sec-Fetch-Site": "same-origin",
+    });
+    for (const bad of [
+      { game: "tc-3d", paused: "yes" },
+      { game: "unknown-game", paused: true },
+      {},
+    ]) {
+      const badRes = await worker.fetch(
+        new Request("https://cyborgshadow.com/admin/api/commands", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ command_id: "cmd-pause-bad", type: "set_game_paused", target_id: "tc-3d", payload: bad }),
+        }),
+        env
+      );
+      assert.equal(badRes.status, 400);
+    }
+    const okRes = await worker.fetch(
+      new Request("https://cyborgshadow.com/admin/api/commands", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ command_id: "cmd-pause-1", type: "set_game_paused", target_id: "tc-3d", payload: { game: "tc-3d", paused: true } }),
+      }),
+      env
+    );
+    assert.equal(okRes.status, 200);
+    const j = await okRes.json();
+    assert.equal(j.ok, true);
+    assert.equal(savedRecord.type, "set_game_paused");
+    assert.deepEqual(savedRecord.payload, { game: "tc-3d", paused: true });
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});

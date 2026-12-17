@@ -32,6 +32,7 @@ const COMMAND_TYPES = new Set([
   "log_playtest",
   "resolve_prd_decision",
   "update_work_item",
+  "set_game_paused",
   "pin_comment",
 ]);
 const COMMANDS_LOCAL_MESSAGE =
@@ -564,6 +565,19 @@ async function handlePostCommand(env, request, url) {
   }
   if (!targetId) {
     return secure(Response.json({ ok: false, error: "target_id is required" }, { status: 400 }));
+  }
+  if (type === "set_game_paused") {
+    const p = body.payload;
+    const validGames = new Set(["t1", "t2", "t3", "t4", "tc-2d", "tc-3d", "tc-sc", "tc-g4"]);
+    const rawGame = p && typeof p === "object" && typeof p.game === "string" ? p.game.trim().toLowerCase() : targetId.toLowerCase();
+    if (!p || typeof p !== "object" || Array.isArray(p) || typeof p.paused !== "boolean" || !validGames.has(rawGame)) {
+      return secure(
+        Response.json(
+          { ok: false, error: "set_game_paused requires payload { game: t1..t4|tc-2d..tc-g4, paused: boolean }" },
+          { status: 400 }
+        )
+      );
+    }
   }
   if (type === "pin_comment") {
     const p = body.payload;

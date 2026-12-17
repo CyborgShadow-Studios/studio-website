@@ -142,6 +142,7 @@
     devlogCache: {},
     prdCache: {},
     reviewFilter: "needs_review",
+    hidePausedReviews: true,
     openFeedbackIds: new Set(),
     pulseSubTab: "studio",
     gamePulseView: "overview",
@@ -1659,6 +1660,50 @@
     ];
   }
 
+  function getPausedGameSet(viewOverride) {
+    const pv = viewOverride || state.views.pulse || {};
+    const out = new Set();
+    for (const raw of pv.paused_games || []) {
+      const k = String(raw || "").trim().toLowerCase();
+      if (k) out.add(GAME_KEY_TO_ID[k] || k);
+    }
+    const allIds = ["tc-2d", "tc-3d", "tc-sc", "tc-g4"];
+    for (const gid of allIds) {
+      const latest = getLatestCommandFor(gid, new Set(["set_game_paused"]));
+      if (latest && latest.payload && typeof latest.payload.paused === "boolean") {
+        if (latest.payload.paused) out.add(gid);
+        else out.delete(gid);
+      }
+    }
+    return out;
+  }
+
+  function isGamePaused(gameIdOrKey, viewOverride) {
+    const k = String(gameIdOrKey || "").trim().toLowerCase();
+    const gid = GAME_KEY_TO_ID[k] || k;
+    return getPausedGameSet(viewOverride).has(gid);
+  }
+
+  function inferReviewGameIds(rawGame, rawId) {
+    const s = `${String(rawGame || "")} ${String(rawId || "")}`.toLowerCase();
+    const matched = new Set();
+    if (/\btc-2d\b|\bt1\b|game\s*1\b|games\s*1\b/.test(s)) matched.add("tc-2d");
+    if (/\btc-3d\b|\bt2\b|game\s*2\b|games\s*2\b|&\s*2\b|3-?deeper/.test(s)) matched.add("tc-3d");
+    if (/\btc-sc\b|\bt3\b|game\s*3\b|games\s*3\b|&\s*3\b|supply\s*camp/.test(s)) matched.add("tc-sc");
+    if (/\btc-g4\b|\bt4\b|game\s*4\b|games\s*4\b|&\s*4\b|all\s*grown\s*up/.test(s)) matched.add("tc-g4");
+    return matched;
+  }
+
+  function isOnlyPausedGames(rawGame, rawId, pausedSet) {
+    if (!pausedSet || pausedSet.size === 0) return false;
+    const ids = inferReviewGameIds(rawGame, rawId);
+    if (ids.size === 0) return false;
+    for (const id of ids) {
+      if (!pausedSet.has(id)) return false;
+    }
+    return true;
+  }
+
   function readinessPillClass(light) {
     if (light === "green") return "pill-green";
     if (light === "red") return "pill-red";
@@ -2158,8 +2203,11 @@
           } else {
             const g = gamesMap[st.id];
             if (g) {
+              const paused = st.id !== "t5" && st.id !== "t6" && isGamePaused(g.id || st.id, view);
               badge = st.id === "t5" || st.id === "t6"
                 ? `<span class="pill pill-muted">Pre</span>`
+                : paused
+                ? `<span class="pill pill-muted" title="Paused">⏸</span>`
                 : `<span class="pill ${readinessPillClass(g.readiness_light)} mono">${esc(g.pct)}%</span>`;
             }
           }
@@ -2336,13 +2384,15 @@
             const pt = getEffectivePlaytest(g.id, { director_playtest: { status: g.playtest_status }, beta_testers: { status: g.beta_status, count: g.beta_count } });
             const ptMeta = playtestLabel(pt.director_playtest?.status || g.playtest_status);
             const rTone = readinessPillClass(g.readiness_light);
-            const fillTone = g.readiness_light === "green" ? "green" : g.readiness_light === "red" ? "red" : g.readiness_light === "muted" ? "blue" : "amber";
+            const gPaused = g.key !== "t5" && g.key !== "t6" && isGamePaused(g.id || g.key, view);
+            const fillTone = gPaused ? "blue" : g.readiness_light === "green" ? "green" : g.readiness_light === "red" ? "red" : g.readiness_light === "muted" ? "blue" : "amber";
             return `
-              <button type="button" class="matrix-row-btn" data-pulse-subtab="${esc(g.key)}">
+              <button type="button" class="matrix-row-btn" data-pulse-subtab="${esc(g.key)}" ${gPaused ? 'style="opacity:0.72;"' : ""}>
                 <div class="matrix-top">
                   <div class="pill-row">
                     <span class="pill pill-amber mono">${esc(g.short_code)}</span>
                     <strong style="font-size:15px;">${esc(g.title)}</strong>
+                    ${gPaused ? `<span class="pill pill-muted">⏸ Paused</span>` : ""}
                   </div>
                   <span class="pill ${rTone}">${esc(g.readiness_label)}</span>
                 </div>
@@ -2765,6 +2815,7 @@
     const hasWbs = Boolean(g.wbs && Array.isArray(g.wbs.waves));
     const activeView = hasWbs && state.gamePulseView === "wbs" ? "wbs" : "overview";
 
+    const gPaused = isGamePaused(g.id || g.key, view);
     const heroCardHtml = `
       <div class="card card-lantern">
         <div class="health-hero">
@@ -2772,7 +2823,9 @@
             <div class="pill-row">
               <span class="pill pill-amber mono">${esc(g.short_code)}</span>
               <span class="pill ${readinessPillClass(g.readiness_light)}">${esc(g.readiness_label)}</span>
+              ${gPaused ? `<span class="pill pill-muted">⏸ Paused · Dispatch held</span>` : ""}
               ${g.test_pass_count ? `<span class="pill pill-blue mono">${esc(g.test_pass_count)}</span>` : ""}
+              <button type="button" class="btn btn-ghost btn-sm" data-toggle-game-pause="${esc(g.id)}" data-paused="${gPaused ? "1" : "0"}" style="margin-left:auto;">${gPaused ? "▶ Resume game" : "⏸ Pause game"}</button>
             </div>
             <h2 class="card-title" style="margin-top:8px;">${esc(g.title)}</h2>
             <div class="small muted">${esc(g.subtitle || "")}</div>
@@ -2953,8 +3006,14 @@
       return;
     }
 
-    const items = normalizeReviewItems(view);
-    const decisions = normalizePrdDecisions(view);
+    const pausedSet = getPausedGameSet();
+    const allItems = normalizeReviewItems(view);
+    const allDecisions = normalizePrdDecisions(view);
+    const pausedItemCount = allItems.filter((i) => isOnlyPausedGames(i.game, i.id, pausedSet)).length
+      + allDecisions.filter((d) => isOnlyPausedGames(d.game, d.id, pausedSet)).length;
+    const hidePaused = pausedSet.size > 0 && state.hidePausedReviews;
+    const items = hidePaused ? allItems.filter((i) => !isOnlyPausedGames(i.game, i.id, pausedSet)) : allItems;
+    const decisions = hidePaused ? allDecisions.filter((d) => !isOnlyPausedGames(d.game, d.id, pausedSet)) : allDecisions;
     const openDecs = decisions.filter((d) => d.isOpen);
     const pendingCount = items.filter((i) => i.isPending).length + openDecs.length;
 
@@ -2994,6 +3053,11 @@
             </button>
           `;
         }).join("")}
+        ${pausedSet.size > 0 && pausedItemCount > 0 ? `
+          <button type="button" class="filter-pill ${hidePaused ? "active" : ""}" data-toggle-hide-paused="1" style="margin-left:auto;" title="Toggle items belonging solely to paused games">
+            <span>${hidePaused ? `⏸ Hiding paused (${pausedItemCount})` : `Show active only (${pausedItemCount} paused)`}</span>
+          </button>
+        ` : ""}
       </div>
 
       ${
@@ -5856,6 +5920,30 @@
           target_version: "v1",
           payload: { decision_id: did, chosen: optId },
         });
+        return;
+      }
+
+      // Pause / Resume game dispatch
+      const pauseBtn = ev.target.closest("[data-toggle-game-pause]");
+      if (pauseBtn) {
+        const gid = pauseBtn.dataset.toggleGamePause;
+        const nextPaused = pauseBtn.dataset.paused !== "1";
+        submitCommand({
+          type: "set_game_paused",
+          target_id: gid,
+          target_version: "v1",
+          payload: { game: gid, paused: nextPaused },
+        });
+        renderPulse();
+        renderReview();
+        return;
+      }
+
+      // Review hide-paused toggle
+      const hidePausedBtn = ev.target.closest("[data-toggle-hide-paused]");
+      if (hidePausedBtn) {
+        state.hidePausedReviews = !state.hidePausedReviews;
+        renderReview();
         return;
       }
 
