@@ -149,6 +149,7 @@
     selectedWbsNode: null,
     openWbsWaves: new Set([1, 2, 3]),
     expandedHorizons: new Set(),
+    expandedPipelineTrays: new Set(),
     expandedDominoIds: new Set(),
     expandedPillars: new Set(),
     showAllAiStudio: false,
@@ -236,6 +237,20 @@
     if (hr < 48) return `${hr}h ago`;
     const days = Math.floor(hr / 24);
     return `${days}d ago`;
+  }
+
+  function formatElapsed(isoOrMs) {
+    const ms = toMs(isoOrMs);
+    if (!ms) return "live";
+    const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    if (diffSec < 60) return `${diffSec}s`;
+    const min = Math.floor(diffSec / 60);
+    if (min < 60) return `${min}m`;
+    const hr = Math.floor(min / 60);
+    const remMin = min % 60;
+    if (hr < 24) return remMin ? `${hr}h ${remMin}m` : `${hr}h`;
+    const days = Math.floor(hr / 24);
+    return `${days}d ${hr % 24}h`;
   }
 
   function formatCountdown(targetUtc) {
@@ -1798,6 +1813,128 @@
     `;
   }
 
+  function renderLivePipelineCardHtml(pipeline, scopeKey) {
+    if (!pipeline || typeof pipeline !== "object") return "";
+    const running = Array.isArray(pipeline.running_now) ? pipeline.running_now : [];
+    const queued = Array.isArray(pipeline.auto_queued_next) ? pipeline.auto_queued_next : [];
+    const shipped = Array.isArray(pipeline.recently_shipped) ? pipeline.recently_shipped : [];
+    const directorBlocked = Number(pipeline.blocked_on_director_count || 0);
+    const isStudio = scopeKey === "studio";
+
+    const queuedKey = `${scopeKey}:queued`;
+    const shippedKey = `${scopeKey}:shipped`;
+    const showQueued = state.expandedPipelineTrays.has(queuedKey);
+    const showShipped = state.expandedPipelineTrays.has(shippedKey);
+
+    const runningHtml = running.length
+      ? running.map((item) => {
+          const elapsed = formatElapsed(item.started_at || item.heartbeat_at);
+          const tag = item.action_target ? "button" : "div";
+          const targetAttr = item.action_target ? ` type="button" data-action-target="${esc(item.action_target)}"` : "";
+          return `
+            <${tag} class="pipeline-run-row${item.action_target ? " is-clickable" : ""}"${targetAttr}>
+              <div class="pipeline-run-top">
+                <span class="pipeline-pulse-dot" aria-hidden="true"></span>
+                <span class="pill pill-green mono">${esc(item.wbs || item.id)}</span>
+                ${isStudio && item.game_code ? `<span class="pill pill-amber mono">${esc(item.game_code)}</span>` : ""}
+                <strong class="pipeline-run-title">${esc(item.title)}</strong>
+                <span class="pill pill-muted mono pipeline-elapsed">⏱ ${esc(elapsed)}</span>
+              </div>
+              <div class="pipeline-run-meta">
+                <span class="pill pill-blue">${esc(item.agent || "studio_ai")}</span>
+                ${item.branch ? `<code class="pipeline-branch mono">${esc(item.branch)}</code>` : ""}
+                ${item.step ? `<span class="small muted pipeline-step">${esc(item.step)}</span>` : ""}
+              </div>
+            </${tag}>
+          `;
+        }).join("")
+      : `<div class="small muted">No active studio AI agents running in this scope right now.</div>`;
+
+    const queuedHtml = queued.length
+      ? queued.map((item) => `
+          <button type="button" class="pipeline-tray-row" data-action-target="${esc(item.action_target || "")}">
+            <div class="pipeline-tray-left">
+              <span class="pill pill-blue mono">${esc(item.wbs || item.id)}</span>
+              ${isStudio && item.game_code ? `<span class="pill pill-amber mono">${esc(item.game_code)}</span>` : ""}
+              <span class="pill ${priorityPillClass(item.priority)} mono">${esc(item.priority)}</span>
+              <span class="pipeline-tray-title">${esc(item.title)}</span>
+            </div>
+            <div class="pill-row">
+              <span class="pill pill-amber mono">🔥 ${esc(item.leverage_score)}</span>
+              ${item.unblocks_count > 0 ? `<span class="pill pill-muted mono">+${esc(item.unblocks_count)}</span>` : ""}
+            </div>
+          </button>
+        `).join("")
+      : `<div class="small muted">No unblocked studio AI items queued.</div>`;
+
+    const shippedHtml = shipped.length
+      ? shipped.map((item) => {
+          const when = item.finished_at ? formatRelativeAge(toMs(item.finished_at)) : "";
+          return `
+            <button type="button" class="pipeline-tray-row" data-action-target="${esc(item.action_target || "")}">
+              <div class="pipeline-tray-left">
+                <span class="pill pill-green mono">${esc(item.wbs || item.id)}</span>
+                ${isStudio && item.game_code ? `<span class="pill pill-amber mono">${esc(item.game_code)}</span>` : ""}
+                <span class="pipeline-tray-title">${esc(item.title)}</span>
+              </div>
+              <div class="pill-row">
+                ${item.commit ? `<code class="pipeline-branch mono">${esc(item.commit)}</code>` : ""}
+                ${item.tests ? `<span class="pill pill-green mono">${esc(item.tests)}</span>` : ""}
+                ${when ? `<span class="small muted mono">${esc(when)}</span>` : ""}
+              </div>
+            </button>
+          `;
+        }).join("")
+      : `<div class="small muted">No recently shipped items logged yet.</div>`;
+
+    return `
+      <section class="card pipeline-card" aria-label="Live Studio Pipeline">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Live Studio Pipeline</h2>
+            <div class="small muted">Autonomous execution queue · ${esc(directorBlocked)} unblocked Now item${directorBlocked === 1 ? "" : "s"} awaiting Brandon</div>
+          </div>
+          <div class="pill-row">
+            <span class="pill ${running.length ? "pill-green" : "pill-muted"} mono">${running.length} Running</span>
+            <span class="pill pill-blue mono">${queued.length} Queued</span>
+          </div>
+        </div>
+
+        <div class="pipeline-section">
+          <div class="pipeline-section-head">
+            <span class="small" style="font-weight:700;color:#6be29b;">🟢 Running Now (${running.length})</span>
+          </div>
+          <div class="pipeline-run-list">${runningHtml}</div>
+        </div>
+
+        <div class="pipeline-trays-bar">
+          <button type="button" class="pipeline-tray-btn ${showQueued ? "is-active" : ""}" data-toggle-pipeline-tray="${esc(queuedKey)}" aria-expanded="${showQueued}">
+            <span>⏭️ Auto-Queued Next (${queued.length})</span>
+            <span>${showQueued ? "▾" : "▸"}</span>
+          </button>
+          <button type="button" class="pipeline-tray-btn ${showShipped ? "is-active" : ""}" data-toggle-pipeline-tray="${esc(shippedKey)}" aria-expanded="${showShipped}">
+            <span>✅ Recently Shipped (${shipped.length})</span>
+            <span>${showShipped ? "▾" : "▸"}</span>
+          </button>
+        </div>
+
+        ${showQueued ? `
+          <div class="pipeline-tray-panel">
+            <div class="small" style="color:#8ec5ff;font-weight:700;">Next Unblocked Studio AI Work (Leverage Order)</div>
+            <div class="pipeline-tray-list">${queuedHtml}</div>
+          </div>
+        ` : ""}
+
+        ${showShipped ? `
+          <div class="pipeline-tray-panel">
+            <div class="small" style="color:#6be29b;font-weight:700;">Latest Completed Work &amp; Verified Milestones</div>
+            <div class="pipeline-tray-list">${shippedHtml}</div>
+          </div>
+        ` : ""}
+      </section>
+    `;
+  }
+
   function renderPulse() {
     const panel = $("#tab-pulse");
     if (!panel) return;
@@ -1906,6 +2043,8 @@
           </div>
         </div>
       </div>
+
+      ${renderLivePipelineCardHtml(view.live_pipeline, "studio")}
 
       <div class="swimlane swimlane-you">
         <div class="list-item-row">
@@ -2457,6 +2596,7 @@
     }
 
     return heroCardHtml + `
+      ${renderLivePipelineCardHtml(g.live_pipeline, g.key)}
 
       <div class="card">
         <div class="card-header">
@@ -5343,6 +5483,15 @@
         const hk = toggleHorizonBtn.dataset.toggleHorizon;
         if (state.expandedHorizons.has(hk)) state.expandedHorizons.delete(hk);
         else state.expandedHorizons.add(hk);
+        renderPulse();
+        return;
+      }
+
+      const togglePipeBtn = ev.target.closest("[data-toggle-pipeline-tray]");
+      if (togglePipeBtn) {
+        const pk = togglePipeBtn.dataset.togglePipelineTray;
+        if (state.expandedPipelineTrays.has(pk)) state.expandedPipelineTrays.delete(pk);
+        else state.expandedPipelineTrays.add(pk);
         renderPulse();
         return;
       }
