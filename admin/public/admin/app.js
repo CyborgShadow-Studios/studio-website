@@ -1691,6 +1691,26 @@
     return `<span class="pill ${meta.cls} mono specialist-badge" title="Specialist: ${esc(key)}">${meta.icon} ${esc(key)}</span>`;
   }
 
+  function renderStageBreadcrumbsHtml(item, forceAllDone = false) {
+    const stages = Array.isArray(item?.pipeline_stages) ? item.pipeline_stages : [];
+    if (stages.length < 2) return "";
+    const isDone = forceAllDone || item.status === "done";
+    const idx = Number(item.current_stage_index || 0);
+    const parts = stages.map((st, i) => {
+      let glyph = "○";
+      let cls = "is-pending";
+      if (isDone || i < idx) {
+        glyph = "✓";
+        cls = "is-done";
+      } else if (i === idx) {
+        glyph = "●";
+        cls = "is-current";
+      }
+      return `<span class="stage-crumb ${cls} mono">${glyph} ${esc(st)}</span>`;
+    });
+    return `<div class="stage-breadcrumbs" aria-label="Pipeline stages">${parts.join(`<span class="stage-sep" aria-hidden="true">→</span>`)}</div>`;
+  }
+
   function findWbsNodeInPulse(gameKey, nodeId) {
     const g = state.views.pulse?.games?.[gameKey];
     if (!g || !g.wbs || !Array.isArray(g.wbs.waves)) return null;
@@ -1868,6 +1888,7 @@
                 ${item.branch ? `<code class="pipeline-branch mono">${esc(item.branch)}</code>` : ""}
                 ${item.step ? `<span class="small muted pipeline-step">${esc(item.step)}</span>` : ""}
               </div>
+              ${renderStageBreadcrumbsHtml(item)}
             </${tag}>
           `;
         }).join("")
@@ -1876,12 +1897,15 @@
     const queuedHtml = queued.length
       ? queued.map((item) => `
           <button type="button" class="pipeline-tray-row" data-action-target="${esc(item.action_target || "")}">
-            <div class="pipeline-tray-left">
-              <span class="pill pill-blue mono">${esc(item.wbs || item.id)}</span>
-              ${isStudio && item.game_code ? `<span class="pill pill-amber mono">${esc(item.game_code)}</span>` : ""}
-              <span class="pill ${priorityPillClass(item.priority)} mono">${esc(item.priority)}</span>
-              ${renderSpecialistBadgeHtml(item.specialist)}
-              <span class="pipeline-tray-title">${esc(item.title)}</span>
+            <div class="pipeline-tray-main">
+              <div class="pipeline-tray-left">
+                <span class="pill pill-blue mono">${esc(item.wbs || item.id)}</span>
+                ${isStudio && item.game_code ? `<span class="pill pill-amber mono">${esc(item.game_code)}</span>` : ""}
+                <span class="pill ${priorityPillClass(item.priority)} mono">${esc(item.priority)}</span>
+                ${renderSpecialistBadgeHtml(item.specialist)}
+                <span class="pipeline-tray-title">${esc(item.title)}</span>
+              </div>
+              ${renderStageBreadcrumbsHtml(item)}
             </div>
             <div class="pill-row">
               <span class="pill pill-amber mono">🔥 ${esc(item.leverage_score)}</span>
@@ -1896,11 +1920,14 @@
           const when = item.finished_at ? formatRelativeAge(toMs(item.finished_at)) : "";
           return `
             <button type="button" class="pipeline-tray-row" data-action-target="${esc(item.action_target || "")}">
-              <div class="pipeline-tray-left">
-                <span class="pill pill-green mono">${esc(item.wbs || item.id)}</span>
-                ${isStudio && item.game_code ? `<span class="pill pill-amber mono">${esc(item.game_code)}</span>` : ""}
-                ${renderSpecialistBadgeHtml(item.specialist)}
-                <span class="pipeline-tray-title">${esc(item.title)}</span>
+              <div class="pipeline-tray-main">
+                <div class="pipeline-tray-left">
+                  <span class="pill pill-green mono">${esc(item.wbs || item.id)}</span>
+                  ${isStudio && item.game_code ? `<span class="pill pill-amber mono">${esc(item.game_code)}</span>` : ""}
+                  ${renderSpecialistBadgeHtml(item.specialist)}
+                  <span class="pipeline-tray-title">${esc(item.title)}</span>
+                </div>
+                ${renderStageBreadcrumbsHtml(item, true)}
               </div>
               <div class="pill-row">
                 ${item.commit ? `<code class="pipeline-branch mono">${esc(item.commit)}</code>` : ""}
@@ -1956,6 +1983,130 @@
             <div class="pipeline-tray-list">${shippedHtml}</div>
           </div>
         ` : ""}
+      </section>
+    `;
+  }
+
+  function renderSdlcGuardrailsCardHtml(sdlc) {
+    if (!sdlc || typeof sdlc !== "object") return "";
+    const staleRuns = Array.isArray(sdlc.stale_runs) ? sdlc.stale_runs : [];
+    const breakers = Array.isArray(sdlc.circuit_breakers) ? sdlc.circuit_breakers : [];
+    const constraints = sdlc.constraints || {};
+    const daily = constraints.daily_agent_runs || { used_today: 0, cap: 25, status: "ok" };
+    const meshy = constraints.meshy_credits || { balance: 0, min_reserve: 300, status: "ok" };
+    const gitRepos = constraints.git_repos || { warn_gib: 3.0, hard_gib: 4.5, status: "ok", repos: {} };
+    const repoEntries = Object.values(gitRepos.repos || {});
+    const maxRepoGib = repoEntries.length ? Math.max(...repoEntries.map((r) => Number(r.git_gib || 0))) : 0;
+
+    const retro = sdlc.retro_summary || {};
+    const vel = retro.velocity || {};
+    const rw = retro.rework || {};
+    const topPillars = Array.isArray(retro.top_defect_pillars) ? retro.top_defect_pillars : [];
+
+    const triage = sdlc.triage_summary || {};
+    const bySource = triage.by_source || {};
+    const channelLabels = [
+      ["email", "Email"],
+      ["steam_forum", "Steam Forums"],
+      ["social", "Socials"],
+      ["itch_gj", "itch / GJ"],
+      ["playtest", "Playtest"],
+    ];
+    const releases = Array.isArray(sdlc.releases) ? sdlc.releases : [];
+    const laneShort = {
+      "Dev/main": "Dev",
+      "QA Isolated": "QA",
+      "Director RC": "RC",
+      "Steam Beta": "Beta",
+      "Live": "Live",
+    };
+
+    const healthBadgeCls = staleRuns.length || breakers.length || constraints.status === "fail"
+      ? "pill-red"
+      : constraints.status === "warn"
+      ? "pill-amber"
+      : "pill-green";
+
+    return `
+      <section class="card sdlc-guardrails-card" aria-label="SDLC Guardrails, Releases and Bug Triage">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">SDLC Guardrails, Releases &amp; Bug Triage</h2>
+            <div class="small muted">Promotion lanes, multi-channel player bugs, quota/repo limits &amp; retro metrics</div>
+          </div>
+          <div class="pill-row">
+            <span class="pill ${staleRuns.length ? "pill-red" : "pill-green"} mono">${staleRuns.length} Stale</span>
+            <span class="pill ${breakers.length ? "pill-red" : "pill-green"} mono">${breakers.length} Breakers</span>
+            <span class="pill ${healthBadgeCls} mono">${esc(String(constraints.status || "ok").toUpperCase())}</span>
+          </div>
+        </div>
+
+        <div class="sdlc-sub-block">
+          <div class="small" style="font-weight:700;">Release Promotion Lanes (Dev → QA → RC → Beta → Live)</div>
+          <div class="sdlc-lanes-list">
+            ${releases.map((rel) => {
+              const lanes = Array.isArray(rel.lanes) ? rel.lanes : [];
+              return `
+                <div class="sdlc-release-row">
+                  <div class="sdlc-release-head">
+                    <span class="pill pill-amber mono">${esc(String(rel.game_key || "").toUpperCase())}</span>
+                    <strong style="font-size:12.5px;">${esc(rel.current_lane || "")}</strong>
+                    ${rel.symbol_archive ? `<code class="small muted mono sdlc-sym-path" title="${esc(rel.symbol_archive)}">${esc(rel.symbol_archive)}</code>` : ""}
+                  </div>
+                  <div class="sdlc-lane-pills">
+                    ${lanes.map((ln) => {
+                      const st = ln.status || "pending";
+                      const cls = st === "live" || st === "pass" || st === "ready"
+                        ? "pill-green"
+                        : st === "in_review" || st === "in_progress"
+                        ? "pill-amber"
+                        : "pill-muted";
+                      const shortName = laneShort[ln.lane] || ln.lane;
+                      return `<span class="pill ${cls} mono sdlc-lane-chip" title="${esc(ln.lane)}: ${esc(ln.version || st)}">${esc(shortName)}${ln.version && ln.version !== "locked" && ln.version !== "pending" ? ` · ${esc(ln.version.split(" ")[0])}` : ""}</span>`;
+                    }).join(`<span class="stage-sep" aria-hidden="true">→</span>`)}
+                  </div>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        </div>
+
+        <div class="sdlc-sub-block">
+          <div class="list-item-row">
+            <span class="small" style="font-weight:700;">Bug Triage Channels</span>
+            <span class="pill ${Number(triage.sev1_open || 0) > 0 ? "pill-red" : "pill-muted"} mono">${esc(triage.open || 0)} open · ${esc(triage.sev1_open || 0)} Sev1 · ${esc(triage.resolved || 0)} resolved</span>
+          </div>
+          <div class="sdlc-triage-channels">
+            ${channelLabels.map(([key, label]) => {
+              const counts = bySource[key] || { open: 0, resolved: 0 };
+              const cls = counts.open > 0 ? "pill-amber" : "pill-muted";
+              return `<span class="pill ${cls} mono">${esc(label)}: ${esc(counts.open)}/${esc(counts.open + counts.resolved)}</span>`;
+            }).join("")}
+          </div>
+        </div>
+
+        <div class="sdlc-metrics-grid">
+          <div class="metric-card">
+            <div class="small muted">Meshy Credits</div>
+            <div class="metric-num mono">${esc(meshy.balance ?? "—")}</div>
+            <div class="small muted">Min reserve ${esc(meshy.min_reserve ?? 300)}</div>
+          </div>
+          <div class="metric-card">
+            <div class="small muted">Max Git Repo</div>
+            <div class="metric-num mono">${esc(maxRepoGib.toFixed(2))} GiB</div>
+            <div class="small muted">Warn ${esc(gitRepos.warn_gib)} / Hard ${esc(gitRepos.hard_gib)}</div>
+          </div>
+          <div class="metric-card">
+            <div class="small muted">Retro Velocity</div>
+            <div class="metric-num mono">${esc(vel.done || 0)}/${esc(vel.total_items || 0)}</div>
+            <div class="small muted">${esc(vel.completion_pct ?? 0)}% pts · ${esc(daily.used_today || 0)}/${esc(daily.cap || 25)} today</div>
+          </div>
+          <div class="metric-card">
+            <div class="small muted">Rework &amp; Pillars</div>
+            <div class="metric-num mono">${esc(rw.rework_rate_pct ?? 0)}%</div>
+            <div class="small muted">${topPillars.slice(0, 2).map((p) => `${p.pillar} (${p.count})`).join(" · ") || "Clean"}</div>
+          </div>
+        </div>
       </section>
     `;
   }
@@ -2070,6 +2221,8 @@
       </div>
 
       ${renderLivePipelineCardHtml(view.live_pipeline, "studio")}
+
+      ${renderSdlcGuardrailsCardHtml(view.sdlc_health)}
 
       <div class="swimlane swimlane-you">
         <div class="list-item-row">
@@ -2459,6 +2612,7 @@
                               </div>
                             </div>
                             <div class="wbs-node-title">${esc(n.title)}</div>
+                            ${renderStageBreadcrumbsHtml(n)}
                             <div class="wbs-node-foot">
                               <div class="pill-row">
                                 <span class="small mono muted">${n.unblocks_count > 0 ? `🔥 ${n.unblocks_count}` : n.is_blocked ? `⏳ ${n.blocked_by.length}` : "⚡"}</span>
@@ -2510,6 +2664,7 @@
                             <span class="small muted">${esc(n.owner)}</span>
                           </div>
                           <div style="font-size:14px;font-weight:650;">${esc(n.title)}</div>
+                          ${renderStageBreadcrumbsHtml(n)}
                           ${(upChips.length || downChips.length) ? `
                             <div class="wbs-chip-row">
                               ${upChips.map((u) => `<button type="button" class="wbs-rel-chip is-up" data-jump-wbs="${esc(g.key)}" data-wbs-node-id="${esc(u.id)}">← Waits on ${esc(u.wbs)}</button>`).join("")}
@@ -3820,6 +3975,7 @@
                   </div>
                 </div>
                 <strong style="font-size:14px;">${esc(w.title)}</strong>
+                ${renderStageBreadcrumbsHtml(w)}
                 <div class="list-item-row">
                   <span class="small muted">Owner: ${esc(w.owner)} · ${esc(w.prd_ref || "")}</span>
                   <div class="pill-row">
