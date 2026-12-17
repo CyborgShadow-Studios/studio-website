@@ -160,6 +160,8 @@
     qaInitialized: false,
     openQaNotes: new Set(),
     pendingScrollSelector: null,
+    pendingNavigationAction: null,
+    pendingPillarTarget: null,
     modal: null,
     dirtyTabs: new Set(),
     isRefreshing: false,
@@ -1029,21 +1031,80 @@
     const body = $("#reader-body");
     const scroller = $("#reader-scroll");
     if (!body || !scroller) return;
-    const needle = headingSlug(anchor);
+    const rawAnchor = String(anchor || "").trim();
+    const needle = headingSlug(rawAnchor);
     if (!needle) return;
+
     const headings = Array.from(body.querySelectorAll("h1, h2, h3, h4"));
-    if (!headings.length) return;
-    const tokens = needle.split("-").filter((t) => t.length >= 2);
-    let target =
-      headings.find((h) => h.id === needle) ||
-      headings.find((h) => h.id && (h.id.includes(needle) || needle.includes(h.id)));
-    if (!target && tokens.length) {
+    const secMatch = rawAnchor.match(/^(\d+(?:\.\d+)*)/);
+    const secNum = secMatch ? secMatch[1] : "";
+    const secSlug = secNum ? headingSlug(secNum) : "";
+    const allTokens = needle.split("-").filter((t) => t.length >= 2);
+    const wordTokens = allTokens.filter((t) => !/^\d+$/.test(t));
+
+    let target = null;
+
+    // 1. Exact heading id or strict prefix match (prevents #5 from matching #15 / #25)
+    if (headings.length) {
+      target =
+        headings.find((h) => h.id === needle) ||
+        headings.find((h) => h.id && h.id.startsWith(`${needle}-`));
+    }
+
+    // 2. If anchor has descriptive keywords, try matching a specific heading OR exact content block first
+    if (!target && wordTokens.length) {
+      let bestH = null;
+      let bestHScore = 0;
+      for (const h of headings) {
+        const hay = (h.id || headingSlug(h.textContent)).toLowerCase();
+        const hitCount = wordTokens.filter((tok) => hay.includes(tok)).length;
+        if (hitCount === wordTokens.length) {
+          const score = wordTokens.reduce((s, tok) => s + tok.length, 0);
+          if (score > bestHScore) {
+            bestHScore = score;
+            bestH = h;
+          }
+        }
+      }
+      if (bestH) {
+        target = bestH;
+      } else {
+        const blocks = Array.from(body.querySelectorAll("li, p, tr"));
+        let bestBlock = null;
+        let bestBlockScore = 0;
+        for (const el of blocks) {
+          const txt = String(el.textContent || "").toLowerCase();
+          if (!wordTokens.every((t) => txt.includes(t))) continue;
+          const strongTxt = Array.from(el.querySelectorAll("strong, b"))
+            .map((s) => String(s.textContent || "").toLowerCase())
+            .join(" ");
+          const strongHits = wordTokens.filter((t) => strongTxt.includes(t)).length;
+          const score = strongHits * 10 + wordTokens.length;
+          if (score > bestBlockScore) {
+            bestBlockScore = score;
+            bestBlock = el;
+          }
+        }
+        if (bestBlock) target = bestBlock;
+      }
+    }
+
+    // 3. Leading dotted section number match (e.g. "2.1-2.2" -> "2.1", "4.1-4.2" -> "4.1", "5" -> "5.")
+    if (!target && secNum && headings.length) {
+      const secRe = new RegExp(`^${secNum.replace(/\./g, "\\.")}(?:\\.|\\s|:|$)`);
+      target =
+        headings.find((h) => secRe.test(String(h.textContent || "").trim())) ||
+        headings.find((h) => h.id === secSlug || (h.id && h.id.startsWith(`${secSlug}-`)));
+    }
+
+    // 4. Broad heading token fallback
+    if (!target && allTokens.length && headings.length) {
       let best = null;
       let bestScore = 0;
       for (const h of headings) {
         const hay = (h.id || headingSlug(h.textContent)).toLowerCase();
         let score = 0;
-        for (const tok of tokens) {
+        for (const tok of allTokens) {
           if (hay.includes(tok)) score += tok.length;
         }
         if (score > bestScore) {
@@ -1051,21 +1112,20 @@
           best = h;
         }
       }
-      if (bestScore >= 3) target = best;
+      if (bestScore >= 2) target = best;
     }
-    if (!target) {
-      const blocks = Array.from(body.querySelectorAll("li, p, td"));
-      target = blocks.find((el) => {
-        const txt = String(el.textContent || "").toLowerCase();
-        return tokens.length && tokens.every((t) => txt.includes(t));
-      });
-    }
+
     if (target) {
       requestAnimationFrame(() => {
-        const top = Math.max(0, target.offsetTop - 16);
+        const bodyRect = scroller.getBoundingClientRect();
+        const tgtRect = target.getBoundingClientRect();
+        const relTop = tgtRect.top - bodyRect.top + scroller.scrollTop;
+        const top = Math.max(0, relTop - Math.max(24, scroller.clientHeight * 0.22));
         scroller.scrollTo({ top, behavior: "smooth" });
-        target.classList.add("reader-anchor-hit");
-        setTimeout(() => target.classList.remove("reader-anchor-hit"), 2600);
+        target.classList.remove("reader-anchor-hit", "deep-link-hit");
+        void target.offsetWidth;
+        target.classList.add("reader-anchor-hit", "deep-link-hit");
+        setTimeout(() => target.classList.remove("reader-anchor-hit", "deep-link-hit"), 2800);
       });
     }
   }
@@ -1089,23 +1149,179 @@
       title: prd ? prd.title : clean,
       metaBadgesHtml: prd
         ? `<span class="pill pill-amber">${esc(prd.game || "Game PRD")}</span><span class="pill pill-muted mono">${esc(prd.size_kb != null ? `${prd.size_kb} KB` : "")}</span>${anchor ? `<span class="pill pill-blue">#${esc(anchor)}</span>` : ""}`
+        : anchor
+        ? `<span class="pill pill-blue">#${esc(anchor)}</span>`
         : "",
       fallbackBrief: (prd && prd.summary) || "",
     });
   }
 
+  function openDevlogBySlug(rawSlug, explicitId = "") {
+    const clean = sanitizeSlug(rawSlug);
+    if (!clean) return;
+    const articles =
+      (state.views.socials &&
+        ((state.views.socials.devblog_backlog && state.views.socials.devblog_backlog.articles) ||
+          state.views.socials.devblogs)) ||
+      [];
+    const art = articles.find(
+      (a) => (explicitId && String(a.id) === String(explicitId)) || sanitizeSlug(a.slug || a.id) === clean
+    );
+    openReaderModal({
+      targetId: (art && art.id) || explicitId || clean,
+      targetType: "devblog",
+      slug: clean,
+      apiBase: "/admin/api/devlogs",
+      cacheKey: "devlogs",
+      title: art ? art.title : clean,
+      metaBadgesHtml: art
+        ? `<span class="pill pill-blue">${esc(art.window_group || art.release_window || "Devblog")}</span><span class="pill pill-muted">${esc(art.game_scope || "")}</span>`
+        : `<span class="pill pill-blue">Devblog</span>`,
+      markdown: (art && art.draft_markdown) || "",
+      fallbackBrief: (art && art.brief_markdown) || "",
+    });
+  }
+
+  function inspectReviewItemById(rawId) {
+    if (!rawId || !state.views.review) return false;
+    const item = normalizeReviewItems(state.views.review).find(
+      (i) => i.target_id === rawId || i.id === rawId || i.asset_id === rawId
+    );
+    if (!item) return false;
+    if (item.target_type === "devblog" || item.bucket === "devblogs") {
+      openReaderModal({
+        targetId: item.target_id,
+        slug: item.slug || item.target_id,
+        title: item.title,
+        metaBadgesHtml: `<span class="pill pill-blue">${esc(item.category)}</span><span>${esc(item.provenance)}</span>`,
+        markdown: item.draft_markdown || "",
+        fallbackBrief: item.subtitle || item.note || "",
+      });
+    } else {
+      openLightboxModal({
+        targetId: item.target_id,
+        pinTargetId: item.asset_id || item.target_id,
+        altTargetIds: [item.target_id, item.id, item.asset_id].filter(Boolean),
+        targetType: item.target_type || "asset",
+        title: item.title,
+        subtitle: `${item.provenance} · ${item.subtitle || ""}`,
+        fullUrl: item.full_url || item.thumb_url || "",
+        thumbUrl: item.thumb_url || "",
+        spoilerClass: item.spoiler_class,
+        basePins: item.pins,
+      });
+    }
+    return true;
+  }
+
+  function normalizeGameCodeKey(raw, fallback = "") {
+    const val = String(raw || "").trim().toLowerCase();
+    if (!val) return fallback;
+    if (GAME_KEY_TO_ID[val]) return val;
+    if (GAME_ID_TO_KEY[val]) return GAME_ID_TO_KEY[val];
+    return fallback;
+  }
+
+  function normalizeGameId(raw, fallback = "") {
+    const val = String(raw || "").trim().toLowerCase();
+    if (!val) return fallback;
+    if (val === "all") return "all";
+    if (GAME_KEY_TO_ID[val]) return GAME_KEY_TO_ID[val];
+    if (GAME_ID_TO_KEY[val]) return val;
+    return String(raw || "").trim() || fallback;
+  }
+
+  function scrollAndHighlight(selector) {
+    if (!selector) return false;
+    const findEl = () => {
+      try {
+        return document.querySelector(selector);
+      } catch {
+        return null;
+      }
+    };
+    const pulseEl = (el) => {
+      if (!el) return;
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.classList.remove("deep-link-hit", "is-highlighted");
+      void el.offsetWidth;
+      el.classList.add("deep-link-hit", "is-highlighted");
+      setTimeout(() => el.classList.remove("deep-link-hit", "is-highlighted"), 2600);
+    };
+    const immediate = findEl();
+    if (immediate) {
+      requestAnimationFrame(() => pulseEl(immediate));
+      return true;
+    }
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const delayed = findEl();
+        if (delayed) pulseEl(delayed);
+      });
+    });
+    return false;
+  }
+
   function applyPendingScrollHighlight() {
+    if (!state.views[state.tab]) return;
+
+    if (state.pendingPillarTarget && state.tab === "pulse") {
+      const { gameKey, pillarQuery } = state.pendingPillarTarget;
+      const g = state.views.pulse.games && state.views.pulse.games[gameKey];
+      if (g && Array.isArray(g.pillars)) {
+        const q = pillarQuery.toLowerCase();
+        const match =
+          g.pillars.find((p) => p.name.toLowerCase() === q) ||
+          g.pillars.find((p) => p.name.toLowerCase().includes(q));
+        if (match) {
+          const pKey = `${g.key}:${match.name}`;
+          state.expandedPillars.add(pKey);
+          state.pendingScrollSelector = `[data-pillar-card="${CSS.escape(pKey)}"]`;
+          state.pendingPillarTarget = null;
+          renderPulse();
+        }
+      }
+    }
+
+    if (state.pendingNavigationAction && (!state.pendingNavigationAction.tab || state.pendingNavigationAction.tab === state.tab)) {
+      const act = state.pendingNavigationAction;
+      state.pendingNavigationAction = null;
+      if (act.type === "review_item") {
+        const items = normalizeReviewItems(state.views.review);
+        const found = items.find((i) => i.target_id === act.id || i.id === act.id || i.asset_id === act.id);
+        if (found) {
+          state.pendingScrollSelector = `[data-review-card="${CSS.escape(found.target_id)}"]`;
+          if (!act.explicitFilter && !found.isPending && state.reviewFilter === "needs_review") {
+            state.reviewFilter = "all";
+            renderReview();
+          }
+        }
+        if (act.inspect) inspectReviewItemById(act.id);
+      } else if (act.type === "social_comment") {
+        const comments = normalizeComments(state.views.socials);
+        const found = comments.find((c) => String(c.id) === String(act.id));
+        if (found && found.replied && !state.showRepliedComments) {
+          state.showRepliedComments = true;
+          renderSocials();
+        }
+      } else if (act.type === "social_post") {
+        const queue = (state.views.socials && (state.views.socials.queue || state.views.socials.calendar)) || [];
+        const idx = queue.findIndex((p) => String(p.id) === String(act.id));
+        if (idx >= 7 && !state.showAllCalendar) {
+          state.showAllCalendar = true;
+          renderSocials();
+        }
+      } else if (act.type === "cast_stage") {
+        openCastModal(act.charId, act.stage || "s1");
+      } else if (act.type === "playtest") {
+        openPlaytestModal(act.gameId);
+      }
+    }
+
     if (!state.pendingScrollSelector) return;
     const sel = state.pendingScrollSelector;
     state.pendingScrollSelector = null;
-    requestAnimationFrame(() => {
-      const el = document.querySelector(sel);
-      if (!el) return;
-      el.scrollIntoView({ behavior: "smooth", block: "center" });
-      el.classList.remove("is-highlighted");
-      void el.offsetWidth;
-      el.classList.add("is-highlighted");
-    });
+    scrollAndHighlight(sel);
   }
 
   function navigateToTarget(rawTarget) {
@@ -1117,59 +1333,139 @@
     }
     if (!target.startsWith("#")) return;
 
-    const [baseRaw, queryRaw] = target.slice(1).split("?");
+    const afterHash = target.slice(1);
+    const subHashIdx = afterHash.indexOf("#");
+    const routePart = subHashIdx >= 0 ? afterHash.slice(0, subHashIdx) : afterHash;
+    const subAnchor = subHashIdx >= 0 ? afterHash.slice(subHashIdx + 1) : "";
+    const [baseRaw, queryRaw] = routePart.split("?");
     const base = String(baseRaw || "pulse").toLowerCase();
     const params = new URLSearchParams(queryRaw || "");
 
+    state.pendingScrollSelector = null;
+    state.pendingNavigationAction = null;
+    state.pendingPillarTarget = null;
+
     if (base === "prd") {
       const slug = params.get("slug") || "";
-      const section = params.get("section") || "";
+      const section = params.get("section") || params.get("anchor") || subAnchor || "";
       if (slug) openPrdBySlug(slug, section);
       return;
     }
 
+    if (base === "devlog") {
+      const slug = params.get("slug") || params.get("id") || subAnchor || "";
+      if (slug) openDevlogBySlug(slug);
+      return;
+    }
+
     if (base === "pulse") {
-      const g = params.get("game");
-      if (g && PULSE_SUBTABS.some((s) => s.id === g.toLowerCase())) {
-        state.pulseSubTab = g.toLowerCase();
+      const gKey = normalizeGameCodeKey(params.get("game"), "");
+      if (gKey && PULSE_SUBTABS.some((s) => s.id === gKey)) {
+        state.pulseSubTab = gKey;
       }
-      setActiveTab("pulse");
+      const pillar = params.get("pillar");
+      if (pillar) {
+        const targetGameKey = state.pulseSubTab === "studio" ? "t1" : state.pulseSubTab;
+        if (state.pulseSubTab === "studio") state.pulseSubTab = targetGameKey;
+        const pKey = `${targetGameKey}:${pillar}`;
+        state.expandedPillars.add(pKey);
+        state.pendingPillarTarget = { gameKey: targetGameKey, pillarQuery: pillar };
+        state.pendingScrollSelector = `[data-pillar-card="${CSS.escape(pKey)}"]`;
+      }
       if (params.get("action") === "playtest") {
         const gid = GAME_KEY_TO_ID[state.pulseSubTab] || "tc-2d";
-        openPlaytestModal(gid);
+        if (state.views.pulse) {
+          setActiveTab("pulse");
+          openPlaytestModal(gid);
+        } else {
+          state.pendingNavigationAction = { tab: "pulse", type: "playtest", gameId: gid };
+          setActiveTab("pulse");
+        }
+        return;
       }
+      setActiveTab("pulse");
       return;
     }
 
     if (base === "review") {
       const decId = params.get("decision");
-      const itemId = params.get("id");
+      const inspectId = params.get("inspect");
+      const itemId = params.get("item") || params.get("id") || inspectId;
       const filter = params.get("filter");
       if (filter) state.reviewFilter = filter;
       else if (decId) state.reviewFilter = "decisions";
       else if (itemId) {
         const items = state.views.review ? normalizeReviewItems(state.views.review) : [];
-        const found = items.find((i) => i.target_id === itemId || i.id === itemId);
+        const found = items.find((i) => i.target_id === itemId || i.id === itemId || i.asset_id === itemId);
         state.reviewFilter = found && !found.isPending ? "all" : "needs_review";
       }
-      if (decId) state.pendingScrollSelector = `[data-decision-card="${CSS.escape(decId)}"]`;
-      else if (itemId) state.pendingScrollSelector = `[data-review-card="${CSS.escape(itemId)}"]`;
+      if (decId) {
+        state.pendingScrollSelector = `[data-decision-card="${CSS.escape(decId)}"]`;
+      } else if (itemId) {
+        state.pendingScrollSelector = `[data-review-card="${CSS.escape(itemId)}"]`;
+        state.pendingNavigationAction = {
+          tab: "review",
+          type: "review_item",
+          id: itemId,
+          inspect: Boolean(inspectId),
+          explicitFilter: Boolean(filter),
+        };
+      }
       setActiveTab("review");
       return;
     }
 
     if (base === "world") {
       const g = params.get("game");
-      if (g) state.worldGameFilter = g;
-      setActiveTab("world");
-      if (params.get("game")) {
+      if (g) state.worldGameFilter = normalizeGameId(g, "all");
+      const charId = params.get("char");
+      const stage = params.get("stage");
+      const assetId = params.get("asset");
+      const sceneId = params.get("scene");
+      const bucketRaw = params.get("bucket");
+
+      if (charId) {
+        state.pendingScrollSelector = `[data-cast-card="${CSS.escape(charId)}"]`;
+        if (stage) {
+          state.pendingNavigationAction = {
+            tab: "world",
+            type: "cast_stage",
+            charId,
+            stage: stage.toLowerCase(),
+          };
+        }
+      } else if (assetId) {
+        if (!params.get("reuse")) state.assetReuseFilter = "all";
+        if (!params.get("kind")) state.assetKindFilter = "all";
+        state.pendingScrollSelector = `[data-asset-row="${CSS.escape(assetId)}"]`;
+      } else if (sceneId) {
+        state.pendingScrollSelector = `[data-scene-card="${CSS.escape(sceneId)}"]`;
+      } else if (bucketRaw) {
+        const bNorm = bucketRaw.toLowerCase().replace(/^g([1-6])$/, "game$1");
+        if (STORY_BUCKET_ORDER.includes(bNorm)) state.storyBucket = bNorm;
+        state.pendingScrollSelector = "#story-bible-card";
+      } else if (g) {
         state.pendingScrollSelector = "#asset-usage-tracker";
-        applyPendingScrollHighlight();
       }
+      setActiveTab("world");
       return;
     }
 
     if (base === "socials") {
+      const devlogSlug = params.get("devlog");
+      if (devlogSlug) {
+        openDevlogBySlug(devlogSlug);
+        return;
+      }
+      const commentId = params.get("comment");
+      const postId = params.get("post");
+      if (commentId) {
+        state.pendingScrollSelector = `[data-comment-id="${CSS.escape(commentId)}"]`;
+        state.pendingNavigationAction = { tab: "socials", type: "social_comment", id: commentId };
+      } else if (postId) {
+        state.pendingScrollSelector = `[data-social-post="${CSS.escape(postId)}"]`;
+        state.pendingNavigationAction = { tab: "socials", type: "social_post", id: postId };
+      }
       setActiveTab("socials");
       return;
     }
@@ -1177,9 +1473,16 @@
     if (base === "qa") {
       const g = params.get("game");
       const item = params.get("item");
-      if (g) state.qaWorkGame = g;
-      if (item) {
+      const playtest = params.get("playtest");
+      if (g) state.qaWorkGame = normalizeGameId(g, "all");
+      if (playtest) {
+        const ptGameId = normalizeGameId(playtest, "tc-2d");
+        if (!g) state.qaWorkGame = ptGameId;
+        state.pendingScrollSelector = `[data-playtest-card="${CSS.escape(ptGameId)}"]`;
+      } else if (item) {
         state.qaWorkStatus = "all";
+        state.qaWorkPriority = "all";
+        state.qaWorkOwner = "all";
         state.pendingScrollSelector = `[data-work-item="${CSS.escape(item)}"]`;
       } else {
         state.pendingScrollSelector = "#qa-work-tracker";
@@ -1187,6 +1490,7 @@
       setActiveTab("qa");
     }
   }
+  const navigateActionTarget = navigateToTarget;
 
   function setActiveTab(tabName) {
     if (!TABS.includes(tabName)) tabName = "pulse";
@@ -1738,7 +2042,7 @@
             const isOpen = state.expandedPillars.has(pKey);
             const rem = p.remaining || [];
             return `
-              <div class="pillar-card">
+              <div class="pillar-card" data-pillar-card="${esc(pKey)}">
                 <button type="button" class="pillar-toggle" data-toggle-pillar="${esc(pKey)}">
                   <div class="list-item-row" style="width:100%;">
                     <strong style="font-size:14px;">${esc(p.name)}</strong>
@@ -2111,7 +2415,7 @@
               basePins: sc.pins,
             });
             return `
-              <button type="button" class="scene-card" data-inspect-world-scene="${esc(tid)}">
+              <button type="button" class="scene-card" data-inspect-world-scene="${esc(tid)}" data-scene-card="${esc(sc.id || tid)}">
                 <div class="scene-card-img-wrap">
                   ${sc.thumb_url ? `<img src="${esc(sc.thumb_url)}" alt="${esc(sc.title || sc.filename)}" loading="lazy" />` : ""}
                   <span class="scene-order-num">#${idx + 1}</span>
@@ -2179,7 +2483,7 @@
           .join("")}
       </div>
 
-      <div class="card">
+      <div class="card" id="diary-continuity">
         <div class="card-header">
           <div>
             <h2 class="card-title">Character Diary Continuity Health</h2>
@@ -2191,7 +2495,7 @@
 
       ${renderAssetUsageSectionHtml(view)}
 
-      <div class="card">
+      <div class="card" id="story-bible-card">
         <div class="card-header">
           <div>
             <h2 class="card-title">7-Bucket Story Bible</h2>
@@ -2253,10 +2557,11 @@
       { id: "tc-g4", label: "T4" },
     ];
 
+    const worldGameKey = (GAME_ID_TO_KEY[state.worldGameFilter] || state.worldGameFilter || "").toUpperCase();
     const filtered = enriched.filter((a) => {
       if (state.worldGameFilter !== "all") {
-        const gList = Array.isArray(a.games) ? a.games : [];
-        if (!gList.includes(state.worldGameFilter)) return false;
+        const gList = Array.isArray(a.games) ? a.games.map((x) => String(x).toUpperCase()) : [];
+        if (!gList.includes(worldGameKey) && !gList.includes(String(state.worldGameFilter).toUpperCase())) return false;
       }
       if (state.assetReuseFilter === "needs_card") {
         if (!a.spoiler_safe || a.effectiveUses.steam_trading_card) return false;
@@ -2361,7 +2666,7 @@
                     }).join("");
 
                     return `
-                      <article class="asset-reuse-card ${asset.spoiler_safe ? "" : "is-spoiler-locked"}" data-asset-card="${esc(asset.id)}">
+                      <article class="asset-reuse-card ${asset.spoiler_safe ? "" : "is-spoiler-locked"}" data-asset-card="${esc(asset.id)}" data-asset-row="${esc(asset.id)}">
                         <div class="list-item-row">
                           <strong style="font-size:14px;">${esc(asset.name)}</strong>
                           <div class="pill-row">
@@ -2594,7 +2899,7 @@
           .map((post) => {
             const isLive = String(post.status || "").toLowerCase().includes("published") || String(post.status || "").toLowerCase().includes("live");
             return `
-              <div class="list-item">
+              <div class="list-item" data-social-post="${esc(post.id)}">
                 <div class="list-item-row">
                   <span class="pill pill-muted">Day ${esc(post.day || post.n || "")}</span>
                   ${
@@ -2649,7 +2954,7 @@
 
   function renderCommentCardHtml(c) {
     return `
-      <article class="comment-card ${c.replied ? "" : "is-unreplied"}">
+      <article class="comment-card ${c.replied ? "" : "is-unreplied"}" data-comment-id="${esc(c.id)}">
         <div class="list-item-row">
           <div class="pill-row">
             <span class="pill pill-blue">${esc(c.platform || "Social")}</span>
@@ -2826,7 +3131,7 @@
               const btInfo = pt.beta_testers || {};
               const dpMeta = playtestLabel(dp.status);
               return `
-                <article class="list-item">
+                <article class="list-item" data-playtest-card="${esc(pt.game)}">
                   <div class="list-item-row">
                     <strong style="font-size:14px;">${esc(pt.title || pt.game)}</strong>
                     <div class="pill-row">
@@ -4164,6 +4469,10 @@
             storageSet(storageKey, bucket);
             if (state.modal && state.modal.kind === "reader" && state.modal.slug === cleanSlug) {
               state.modal.markdown = fetchedMd;
+              if (doc.title && (!title || title === cleanSlug)) {
+                state.modal.title = doc.title;
+                $("#reader-title").textContent = doc.title;
+              }
               $("#reader-body").innerHTML = renderMarkdownSafe(fetchedMd);
               if (anchor) scrollToReaderAnchor(anchor);
             }
@@ -4482,32 +4791,7 @@
       // Review card actions
       const inspectRev = ev.target.closest("[data-inspect-review]");
       if (inspectRev) {
-        const tid = inspectRev.dataset.inspectReview;
-        const item = normalizeReviewItems(state.views.review).find((i) => i.target_id === tid);
-        if (!item) return;
-        if (item.target_type === "devblog" || item.bucket === "devblogs") {
-          openReaderModal({
-            targetId: item.target_id,
-            slug: item.slug || item.target_id,
-            title: item.title,
-            metaBadgesHtml: `<span class="pill pill-blue">${esc(item.category)}</span><span>${esc(item.provenance)}</span>`,
-            markdown: item.draft_markdown || "",
-            fallbackBrief: item.subtitle || item.note || "",
-          });
-        } else {
-          openLightboxModal({
-            targetId: item.target_id,
-            pinTargetId: item.asset_id || item.target_id,
-            altTargetIds: [item.target_id, item.id, item.asset_id].filter(Boolean),
-            targetType: item.target_type || "asset",
-            title: item.title,
-            subtitle: `${item.provenance} · ${item.subtitle || ""}`,
-            fullUrl: item.full_url || item.thumb_url || "",
-            thumbUrl: item.thumb_url || "",
-            spoilerClass: item.spoiler_class,
-            basePins: item.pins,
-          });
-        }
+        inspectReviewItemById(inspectRev.dataset.inspectReview);
         return;
       }
 
@@ -4831,24 +5115,7 @@
 
       const openDevblog = ev.target.closest("[data-open-devblog]");
       if (openDevblog) {
-        const slug = openDevblog.dataset.openDevblog;
-        const aid = openDevblog.dataset.devblogId || slug;
-        const articles =
-          (state.views.socials &&
-            ((state.views.socials.devblog_backlog && state.views.socials.devblog_backlog.articles) ||
-              state.views.socials.devblogs)) ||
-          [];
-        const art = articles.find((a) => String(a.id) === aid || sanitizeSlug(a.slug || a.id) === slug);
-        openReaderModal({
-          targetId: aid,
-          slug,
-          title: art ? art.title : slug,
-          metaBadgesHtml: art
-            ? `<span class="pill pill-blue">${esc(art.window_group || art.release_window || "")}</span><span class="pill pill-muted">${esc(art.game_scope || "")}</span>`
-            : "",
-          markdown: (art && art.draft_markdown) || "",
-          fallbackBrief: (art && art.brief_markdown) || "",
-        });
+        openDevlogBySlug(openDevblog.dataset.openDevblog, openDevblog.dataset.devblogId || "");
         return;
       }
 
