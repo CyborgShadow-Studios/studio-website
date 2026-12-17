@@ -1016,8 +1016,66 @@
 
   /* ---- Deep-Link Router & Tab Switching ---- */
 
-  function openPrdBySlug(slug) {
-    const clean = sanitizeSlug(slug);
+  function headingSlug(text) {
+    return String(text || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9\s-]/g, "")
+      .trim()
+      .replace(/\s+/g, "-");
+  }
+
+  function scrollToReaderAnchor(anchor) {
+    if (!anchor) return;
+    const body = $("#reader-body");
+    const scroller = $("#reader-scroll");
+    if (!body || !scroller) return;
+    const needle = headingSlug(anchor);
+    if (!needle) return;
+    const headings = Array.from(body.querySelectorAll("h1, h2, h3, h4"));
+    if (!headings.length) return;
+    const tokens = needle.split("-").filter((t) => t.length >= 2);
+    let target =
+      headings.find((h) => h.id === needle) ||
+      headings.find((h) => h.id && (h.id.includes(needle) || needle.includes(h.id)));
+    if (!target && tokens.length) {
+      let best = null;
+      let bestScore = 0;
+      for (const h of headings) {
+        const hay = (h.id || headingSlug(h.textContent)).toLowerCase();
+        let score = 0;
+        for (const tok of tokens) {
+          if (hay.includes(tok)) score += tok.length;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          best = h;
+        }
+      }
+      if (bestScore >= 3) target = best;
+    }
+    if (!target) {
+      const blocks = Array.from(body.querySelectorAll("li, p, td"));
+      target = blocks.find((el) => {
+        const txt = String(el.textContent || "").toLowerCase();
+        return tokens.length && tokens.every((t) => txt.includes(t));
+      });
+    }
+    if (target) {
+      requestAnimationFrame(() => {
+        const top = Math.max(0, target.offsetTop - 16);
+        scroller.scrollTo({ top, behavior: "smooth" });
+        target.classList.add("reader-anchor-hit");
+        setTimeout(() => target.classList.remove("reader-anchor-hit"), 2600);
+      });
+    }
+  }
+
+  function openPrdBySlug(slugWithAnchor, explicitAnchor) {
+    const raw = String(slugWithAnchor || "");
+    const hashIdx = raw.indexOf("#");
+    const slugPart = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
+    const anchor = explicitAnchor || (hashIdx >= 0 ? raw.slice(hashIdx + 1) : "");
+    const clean = sanitizeSlug(slugPart);
     if (!clean) return;
     const prds = (state.views.pulse && state.views.pulse.prds) || [];
     const prd = prds.find((p) => sanitizeSlug(p.slug) === clean);
@@ -1025,11 +1083,12 @@
       targetId: prd ? prd.id : clean,
       targetType: "prd",
       slug: clean,
+      anchor,
       apiBase: "/admin/api/prds",
       cacheKey: "prds",
       title: prd ? prd.title : clean,
       metaBadgesHtml: prd
-        ? `<span class="pill pill-amber">${esc(prd.game || "Game PRD")}</span><span class="pill pill-muted mono">${esc(prd.size_kb != null ? `${prd.size_kb} KB` : "")}</span>`
+        ? `<span class="pill pill-amber">${esc(prd.game || "Game PRD")}</span><span class="pill pill-muted mono">${esc(prd.size_kb != null ? `${prd.size_kb} KB` : "")}</span>${anchor ? `<span class="pill pill-blue">#${esc(anchor)}</span>` : ""}`
         : "",
       fallbackBrief: (prd && prd.summary) || "",
     });
@@ -1064,7 +1123,8 @@
 
     if (base === "prd") {
       const slug = params.get("slug") || "";
-      if (slug) openPrdBySlug(slug);
+      const section = params.get("section") || "";
+      if (slug) openPrdBySlug(slug, section);
       return;
     }
 
@@ -1780,7 +1840,7 @@
             <span class="pill ${isResolved ? "pill-green" : "pill-red"}">${isResolved ? "Resolved" : "Open Decision"}</span>
             ${dec.sync_state ? renderSyncStatusBadge(dec.sync_state) : ""}
           </div>
-          ${dec.prd_ref ? `<span class="small muted mono">${esc(dec.prd_ref)}</span>` : ""}
+          ${dec.prd_ref ? `<button type="button" class="btn btn-sm" data-open-prd="${esc(dec.prd_ref)}">Read Section →</button>` : ""}
         </div>
         <h3 class="card-title">${esc(dec.title)}</h3>
         <div style="font-size:14px;">${esc(dec.question)}</div>
@@ -4010,15 +4070,22 @@
       if (line === "---" || line === "***") {
         closeList();
         out.push("<hr />");
+      } else if (line.startsWith("#### ")) {
+        closeList();
+        const txt = line.slice(5);
+        out.push(`<h4 id="${esc(headingSlug(txt))}">${inlineFormat(txt)}</h4>`);
       } else if (line.startsWith("### ")) {
         closeList();
-        out.push(`<h3>${inlineFormat(line.slice(4))}</h3>`);
+        const txt = line.slice(4);
+        out.push(`<h3 id="${esc(headingSlug(txt))}">${inlineFormat(txt)}</h3>`);
       } else if (line.startsWith("## ")) {
         closeList();
-        out.push(`<h2>${inlineFormat(line.slice(3))}</h2>`);
+        const txt = line.slice(3);
+        out.push(`<h2 id="${esc(headingSlug(txt))}">${inlineFormat(txt)}</h2>`);
       } else if (line.startsWith("# ")) {
         closeList();
-        out.push(`<h1>${inlineFormat(line.slice(2))}</h1>`);
+        const txt = line.slice(2);
+        out.push(`<h1 id="${esc(headingSlug(txt))}">${inlineFormat(txt)}</h1>`);
       } else if (line.startsWith("> ")) {
         closeList();
         out.push(`<blockquote>${inlineFormat(line.slice(2))}</blockquote>`);
@@ -4042,6 +4109,7 @@
     targetId,
     targetType = "devblog",
     slug,
+    anchor = "",
     apiBase = "/admin/api/devlogs",
     cacheKey = "devlogs",
     title,
@@ -4055,6 +4123,7 @@
       targetId: String(targetId || cleanSlug),
       targetType,
       slug: cleanSlug,
+      anchor: anchor || "",
       title,
       markdown: markdown || "",
       feedbackOpen: false,
@@ -4072,6 +4141,7 @@
 
     if (initialMd) {
       $("#reader-body").innerHTML = renderMarkdownSafe(initialMd);
+      if (anchor) scrollToReaderAnchor(anchor);
     } else if (cleanSlug) {
       $("#reader-body").innerHTML = `<p class="muted">Loading full document…</p>`;
     } else {
@@ -4095,6 +4165,7 @@
             if (state.modal && state.modal.kind === "reader" && state.modal.slug === cleanSlug) {
               state.modal.markdown = fetchedMd;
               $("#reader-body").innerHTML = renderMarkdownSafe(fetchedMd);
+              if (anchor) scrollToReaderAnchor(anchor);
             }
           }
         } else if (state.modal && state.modal.kind === "reader") {

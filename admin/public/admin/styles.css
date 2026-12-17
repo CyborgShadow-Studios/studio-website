@@ -2147,3 +2147,11 @@ button {
   animation: pulseHighlight 1.8s ease-out;
   border-color: var(--amber-bright) !important;
 }
+
+.reader-anchor-hit {
+  background: rgba(245, 158, 11, 0.22);
+  border-left: 3px solid #f59e0b;
+  padding: 6px 10px;
+  border-radius: 6px;
+  transition: background 0.4s ease;
+}
