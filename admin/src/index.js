@@ -19,6 +19,7 @@ const THUMBS_CACHE_CONTROL = "private, max-age=604800, immutable";
 const VIEW_NAMES = ["pulse", "review", "world", "socials", "qa"];
 const VIEW_ALLOWLIST = new Set(VIEW_NAMES);
 const DEVLOG_SLUG_RE = /^[a-z0-9-]+$/;
+const PRD_SLUG_RE = /^[a-z0-9-]+$/;
 const COMMAND_TYPES = new Set([
   "APPROVE",
   "REQUEST_CHANGES",
@@ -27,6 +28,7 @@ const COMMAND_TYPES = new Set([
   "PIN_PRIORITY",
   "APPROVE_GATE",
   "QA_VOTE",
+  "toggle_asset_use",
 ]);
 const COMMANDS_LOCAL_MESSAGE =
   "Saved on device. Grant Contents: Read & Write on DATA_TOKEN to sync directly to GitHub.";
@@ -475,6 +477,18 @@ async function handleGetDevlog(env, request, url, slug) {
   );
 }
 
+async function handleGetPrd(env, request, url, slug) {
+  if (!PRD_SLUG_RE.test(slug)) {
+    return secure(Response.json({ error: "Not found" }, { status: 404 }));
+  }
+  if (!env.DATA_REPO || !env.DATA_TOKEN) {
+    return secure(Response.json({ error: "DATA_REPO or DATA_TOKEN is not set" }, { status: 503 }));
+  }
+  return serveEdgeCachedJson(request, url, `/admin/api/prds/${slug}`, () =>
+    ghWithEtag(env, `views/prds/${slug}.json`)
+  );
+}
+
 function currentCommandsPath(now = Date.now()) {
   const month = new Date(now).toISOString().slice(0, 7);
   return `commands/${month}.jsonl`;
@@ -723,6 +737,14 @@ export default {
       const slug = path.startsWith("/admin/api/devlogs/") ? path.slice("/admin/api/devlogs/".length) : "";
       try {
         return await handleGetDevlog(env, request, url, slug);
+      } catch (e) {
+        return secure(Response.json({ error: String(e.message || e) }, { status: 502 }));
+      }
+    }
+    if (path === "/admin/api/prds" || path.startsWith("/admin/api/prds/")) {
+      const slug = path.startsWith("/admin/api/prds/") ? path.slice("/admin/api/prds/".length) : "";
+      try {
+        return await handleGetPrd(env, request, url, slug);
       } catch (e) {
         return secure(Response.json({ error: String(e.message || e) }, { status: 502 }));
       }

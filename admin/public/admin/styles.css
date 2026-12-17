@@ -1243,6 +1243,129 @@ button {
   border-radius: 0 8px 8px 0;
 }
 
+.reader-body hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 18px 0;
+}
+
+.reader-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 14px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.reader-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.reader-table th, .reader-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.reader-table th {
+  background: var(--bg-elevated);
+  color: var(--amber-bright);
+  font-weight: 700;
+}
+
+/* Living Game PRDs on Pulse Tab */
+.prd-list {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+.prd-card {
+  width: 100%;
+  text-align: left;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.prd-card:hover, .prd-card:active {
+  border-color: var(--border-warm);
+  background: var(--bg-elevated);
+}
+
+/* Store Cards & Asset Reuse on World Tab */
+.asset-reuse-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+.asset-reuse-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.asset-reuse-card.is-spoiler-locked {
+  border-color: rgba(239, 91, 91, 0.28);
+}
+
+.usage-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.usage-pill {
+  min-height: 36px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.usage-pill:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+  border-color: var(--amber);
+}
+
+.usage-pill.is-used {
+  background: var(--green-dim);
+  border-color: rgba(56, 201, 118, 0.45);
+  color: #6be29b;
+}
+
+.usage-pill.is-locked,
+.usage-pill:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  background: rgba(154, 164, 184, 0.08);
+  border-color: rgba(154, 164, 184, 0.2);
+  color: var(--text-muted);
+}
+
 .reader-feedback-wrap {
   max-width: 680px;
   margin: 18px auto 0;
@@ -1397,6 +1520,14 @@ button {
   }
 
   .review-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .prd-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .asset-reuse-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 

@@ -436,3 +436,81 @@ test("GET /admin/thumbs/* sets private immutable Cache-Control after auth and ke
   assert.equal(missingRes.status, 404);
   assert.equal(missingRes.headers.get("Cache-Control"), "private, no-store");
 });
+
+test("GET /admin/api/prds/prd-game1-tobins-cave-2d returns PRD JSON and rejects unsafe slugs", async () => {
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith("/contents/views/prds/prd-game1-tobins-cave-2d.json")) {
+      return new Response(
+        JSON.stringify({ slug: "prd-game1-tobins-cave-2d", title: "Game 1: Tobin's Cave (2D)" }),
+        { status: 200, headers: { ETag: '"prdsha1"' } }
+      );
+    }
+    throw new Error("unexpected fetch " + url);
+  };
+  try {
+    const headers = await authedHeaders();
+    const res = await worker.fetch(
+      new Request("https://cyborgshadow.com/admin/api/prds/prd-game1-tobins-cave-2d", { headers }),
+      env
+    );
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("ETag"), 'W/"prdsha1"');
+    const j = await res.json();
+    assert.equal(j.slug, "prd-game1-tobins-cave-2d");
+
+    for (const bad of ["../secrets", "BadSlug", "foo/bar", ""]) {
+      const badRes = await worker.fetch(
+        new Request(`https://cyborgshadow.com/admin/api/prds/${bad}`, { headers }),
+        env
+      );
+      assert.equal(badRes.status, 404, bad);
+    }
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("POST /admin/api/commands accepts toggle_asset_use", async () => {
+  const prevFetch = globalThis.fetch;
+  const cmdPath = currentMonthPath();
+  let lastPutBody = null;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith(`/contents/${cmdPath}`)) {
+      if (!init?.method || init.method === "GET") {
+        return new Response("Not Found", { status: 404 });
+      }
+      if (init.method === "PUT") {
+        lastPutBody = JSON.parse(init.body);
+        return Response.json({ content: { name: cmdPath } }, { status: 200 });
+      }
+    }
+    throw new Error("unexpected fetch " + url);
+  };
+  try {
+    const headers = await authedHeaders({ "Content-Type": "application/json", Origin: "https://cyborgshadow.com" });
+    const res = await worker.fetch(
+      new Request("https://cyborgshadow.com/admin/api/commands", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          command_id: "cmd-asset-use-1",
+          type: "toggle_asset_use",
+          target_id: "tobin",
+          target_version: "v1",
+          payload: { asset_id: "tobin", slot: "steam_trading_card", value: true },
+        }),
+      }),
+      env
+    );
+    assert.equal(res.status, 200);
+    const j = await res.json();
+    assert.equal(j.ok, true);
+    assert.equal(j.synced, "github");
+    const saved = JSON.parse(Buffer.from(lastPutBody.content, "base64").toString("utf8").trim());
+    assert.equal(saved.type, "toggle_asset_use");
+    assert.equal(saved.payload.slot, "steam_trading_card");
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});

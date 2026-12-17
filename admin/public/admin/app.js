@@ -29,6 +29,7 @@
   const OUTBOX_KEY = "cs_dir_outbox_v1";
   const DRAFTS_KEY = "cs_dir_drafts_v1";
   const DEVLOG_CACHE_KEY = "cs_dir_devlogs_v1";
+  const PRD_CACHE_KEY = "cs_dir_prds_v1";
   const LAST_VISIT_KEY = "cs_dir_last_visit_v1";
 
   const LAUNCH_TARGET_UTC = "2027-01-07T18:00:00Z";
@@ -62,6 +63,36 @@
     { id: "video_audio", label: "Video/Audio" },
   ];
 
+  const ASSET_REUSE_FILTERS = [
+    { id: "all", label: "All" },
+    { id: "needs_card", label: "Needs Steam Card" },
+    { id: "used_cards", label: "Used in Cards" },
+    { id: "spoiler_locked", label: "Spoiler-Locked" },
+  ];
+
+  const ASSET_KIND_FILTERS = [
+    { id: "all", label: "All Kinds" },
+    { id: "character", label: "Cast" },
+    { id: "ore", label: "Ores" },
+    { id: "artifact", label: "Artifacts" },
+    { id: "story_art", label: "Story Art" },
+    { id: "building", label: "Buildings" },
+  ];
+
+  const ASSET_USAGE_PILLS = [
+    { slot: "steam_trading_card", label: "Card", publicOnly: true },
+    { slot: "steam_badge", label: "Badge", publicOnly: true },
+    { slot: "steam_emoticon", label: "Emote", publicOnly: true },
+    { slot: "steam_achievement_icon", label: "Ach", publicOnly: false },
+    { slot: "store_capsule", label: "Capsule", publicOnly: true },
+    { slot: "in_game_icon", label: "UI", publicOnly: false },
+    { slot: "devlog_social", label: "Social", publicOnly: true },
+  ];
+
+  const PUBLIC_ASSET_SLOTS = new Set(
+    ASSET_USAGE_PILLS.filter((p) => p.publicOnly).map((p) => p.slot)
+  );
+
   const state = {
     tab: "pulse",
     views: { pulse: null, review: null, world: null, socials: null, qa: null },
@@ -77,9 +108,12 @@
     outbox: [],
     drafts: {},
     devlogCache: {},
+    prdCache: {},
     reviewFilter: "needs_review",
     openFeedbackIds: new Set(),
     storyBucket: "overall",
+    assetReuseFilter: "all",
+    assetKindFilter: "all",
     showAllCalendar: false,
     showRepliedComments: false,
     openQaAreas: new Set(),
@@ -237,6 +271,8 @@
     state.drafts = drafts && typeof drafts === "object" && !Array.isArray(drafts) ? drafts : {};
     const devlogs = storageGet(DEVLOG_CACHE_KEY, {});
     state.devlogCache = devlogs && typeof devlogs === "object" && !Array.isArray(devlogs) ? devlogs : {};
+    const prds = storageGet(PRD_CACHE_KEY, {});
+    state.prdCache = prds && typeof prds === "object" && !Array.isArray(prds) ? prds : {};
     state.lastVisitMs = Number(storageGet(LAST_VISIT_KEY, 0)) || 0;
     storageSet(LAST_VISIT_KEY, Date.now());
 
@@ -919,6 +955,19 @@
     if (Array.isArray(game.bars) && game.bars.length) {
       return game.bars;
     }
+    if (game.bars && typeof game.bars === "object" && !Array.isArray(game.bars)) {
+      const labelMap = {
+        story: "Story",
+        art_canon: "Art/Canon",
+        gameplay_balance: "Balance",
+        qa_ship: "QA/Ship",
+      };
+      return Object.entries(game.bars).map(([k, v]) => ({
+        label: labelMap[k] || k,
+        pct: Number((v && v.pct) || 0),
+        tone: (v && v.status) || "green",
+      }));
+    }
     const pillars = game.pillars || {};
     const statusToPct = (s) => {
       const low = String(s || "").toLowerCase();
@@ -952,28 +1001,49 @@
       return;
     }
 
+    const northStar = view.launch_north_star || {};
     const milestones = view.milestones || [];
     const launchMs =
       milestones.find((m) => String(m.id || "").includes("launch")) || {
         label: "Game 1 Steam Launch ($8.88)",
-        target_utc: LAUNCH_TARGET_UTC,
-        display_date: "Jan 7, 2027 · 1:00 PM ET",
+        target_utc: northStar.target_utc || LAUNCH_TARGET_UTC,
+        display_date: northStar.display_date || "Jan 7, 2027 · 1:00 PM ET",
         detail: "App 5863210 full release + Demo 5872470 save carryover",
       };
     const comingSoon =
       milestones.find((m) => String(m.id || "").includes("coming")) || {
         label: "Coming Soon Page Lock",
-        target_utc: COMING_SOON_UTC,
+        target_utc: northStar.coming_soon_lock_utc || COMING_SOON_UTC,
         display_date: "Dec 24, 2026",
       };
 
-    const whatsLeft = view.whats_left || [];
-    const channels = view.storefront_channels || [];
-    const locTrack = view.localization_track || {
-      label: "Not Started — Post-Core Polish",
-      tone: "muted",
-    };
+    const whatsLeft = view.whats_left || northStar.whats_left || [];
+    const rawChannels = view.storefront_channels || [];
+    const channels = Array.isArray(rawChannels)
+      ? rawChannels
+      : Object.entries(rawChannels).map(([key, ch]) => ({
+          id: key,
+          name:
+            key === "steam_full"
+              ? `Steam Full (${ch.app_id || "5863210"})`
+              : key === "steam_demo"
+              ? `Steam Demo (${ch.app_id || "5872470"})`
+              : key === "itch_io"
+              ? "itch.io"
+              : key === "game_jolt"
+              ? "Game Jolt"
+              : key,
+          status: ch.label || ch.status || "",
+          tone: ch.status === "live" ? "green" : "amber",
+          detail: ch.message || (ch.views != null ? `${ch.views} views` : ""),
+        }));
+    const locTrack = view.localization_track ||
+      view.localization || {
+        label: "Not Started — Post-Core Polish",
+        tone: "muted",
+      };
     const games = view.games || [];
+    const prds = view.prds || [];
     const commits = view.since_last_visit || view.recent_commits || [];
     const latestPin = getLatestCommandByType("PIN_PRIORITY");
     const serverPin = view.pinned_priority || null;
@@ -1038,7 +1108,7 @@
             <h2 class="card-title">Steam Store &amp; Storefronts</h2>
             <div class="small muted">Release channels &amp; Valve review queue</div>
           </div>
-          <span class="pill pill-${esc(locTrack.tone || "muted")}">Localization: ${esc(locTrack.label)}</span>
+          <span class="pill pill-${esc(locTrack.tone || "muted")}">Localization: ${esc(locTrack.label || locTrack.status || "Not Started")}</span>
         </div>
         <div class="channel-grid">
           ${channels
@@ -1073,7 +1143,7 @@
                     <div class="small muted">${esc(g.subtitle || "")}</div>
                   </div>
                   <div class="pill-row">
-                    ${g.test_count ? `<span class="pill pill-blue mono">${esc(g.test_count)} tests</span>` : ""}
+                    ${g.test_count || g.test_pass_count ? `<span class="pill pill-blue mono">${esc(g.test_count || g.test_pass_count)} tests</span>` : ""}
                     <span class="pill ${tone}">${esc(g.readiness_label || "Active")}</span>
                   </div>
                 </div>
@@ -1094,6 +1164,36 @@
             `;
           })
           .join("")}
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Living Game PRDs (T1–T4)</h2>
+            <div class="small muted">Tap any game PRD to read full requirements &amp; benchmark gaps</div>
+          </div>
+          <span class="pill pill-blue">${prds.length} PRDs</span>
+        </div>
+        <div class="prd-list">
+          ${
+            prds.length
+              ? prds
+                  .map(
+                    (prd) => `
+                    <button type="button" class="prd-card" data-open-prd="${esc(prd.slug)}">
+                      <div class="list-item-row">
+                        <span class="pill pill-amber">${esc(prd.game || "Game PRD")}</span>
+                        <span class="small muted mono">${esc(prd.size_kb != null ? `${prd.size_kb} KB` : "")}</span>
+                      </div>
+                      <strong style="font-size:14px;">${esc(prd.title || prd.slug)}</strong>
+                      ${prd.summary ? `<div class="small muted">${esc(prd.summary)}</div>` : ""}
+                    </button>
+                  `
+                  )
+                  .join("")
+              : `<div class="small muted">No living PRDs synced yet. Run publish_portal.py to emit views/prds/.</div>`
+          }
+        </div>
       </div>
 
       <div class="card">
@@ -1148,7 +1248,7 @@
                         <span class="pill pill-muted">${esc(c.game_label || c.game || "Studio")}</span>
                         <span class="small muted">${esc(c.when || formatRelativeAge(toMs(c.iso_date)))}</span>
                       </div>
-                      <div style="font-size:14px;font-weight:600;">${esc(c.summary || c.subject || c.title || "")}</div>
+                      <div style="font-size:14px;font-weight:600;">${esc(c.human_summary || c.summary || c.subject || c.title || "")}</div>
                     </div>
                   `
                   )
@@ -1395,6 +1495,8 @@
         </div>
       </div>
 
+      ${renderAssetUsageSectionHtml(view)}
+
       <div class="card">
         <div class="card-header">
           <div>
@@ -1409,6 +1511,157 @@
           }).join("")}
         </div>
         ${renderStoryBucketHtml(bible, state.storyBucket)}
+      </div>
+    `;
+  }
+
+  function getEffectiveAssetUses(asset) {
+    const uses = { ...(asset.uses || {}) };
+    let latestSync = null;
+    const allCmds = getAllCommandsChronological();
+    for (const cmd of allCmds) {
+      if (cmd.type !== "toggle_asset_use") continue;
+      const aid = String(cmd.payload?.asset_id || cmd.target_id || "").replace(/^asset_use:/, "");
+      if (aid !== asset.id) continue;
+      const slot = String(cmd.payload?.slot || "");
+      if (!slot) continue;
+      const nextVal =
+        typeof cmd.payload?.value === "boolean" ? cmd.payload.value : !Boolean(uses[slot]);
+      if (nextVal && !asset.spoiler_safe && PUBLIC_ASSET_SLOTS.has(slot)) {
+        continue;
+      }
+      uses[slot] = nextVal;
+      latestSync = cmd.sync_state;
+    }
+    return { uses, syncState: latestSync };
+  }
+
+  function renderAssetUsageSectionHtml(view) {
+    const rawItems = view.asset_usage_items || [];
+    const enriched = rawItems.map((it) => {
+      const { uses, syncState } = getEffectiveAssetUses(it);
+      return { ...it, effectiveUses: uses, syncState };
+    });
+
+    const totalCount = enriched.length;
+    const safeCount = enriched.filter((a) => a.spoiler_safe).length;
+    const lockedCount = totalCount - safeCount;
+    const usedCardsCount = enriched.filter((a) => Boolean(a.effectiveUses.steam_trading_card)).length;
+    const needsCardCount = enriched.filter(
+      (a) => a.spoiler_safe && !a.effectiveUses.steam_trading_card
+    ).length;
+
+    const filtered = enriched.filter((a) => {
+      if (state.assetReuseFilter === "needs_card") {
+        if (!a.spoiler_safe || a.effectiveUses.steam_trading_card) return false;
+      } else if (state.assetReuseFilter === "used_cards") {
+        if (!a.effectiveUses.steam_trading_card) return false;
+      } else if (state.assetReuseFilter === "spoiler_locked") {
+        if (a.spoiler_safe) return false;
+      }
+      if (state.assetKindFilter !== "all") {
+        if (state.assetKindFilter === "character") {
+          if (a.kind !== "character" && a.kind !== "creature") return false;
+        } else if (a.kind !== state.assetKindFilter) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    return `
+      <div class="card" id="asset-usage-tracker">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Store Cards &amp; Asset Reuse</h2>
+            <div class="small muted">Cross-game T1–T4 inventory · ${usedCardsCount} in Steam Cards · ${needsCardCount} spoiler-safe ready</div>
+          </div>
+          <span class="pill pill-blue">${totalCount} Assets</span>
+        </div>
+
+        <div class="filter-strip" role="tablist" aria-label="Asset Reuse Filters">
+          ${ASSET_REUSE_FILTERS.map((f) => {
+            const cnt =
+              f.id === "all"
+                ? totalCount
+                : f.id === "needs_card"
+                ? needsCardCount
+                : f.id === "used_cards"
+                ? usedCardsCount
+                : lockedCount;
+            return `
+              <button type="button" class="filter-pill ${state.assetReuseFilter === f.id ? "active" : ""}" data-asset-filter="${esc(f.id)}">
+                <span>${esc(f.label)}</span>
+                <span class="mono small">(${cnt})</span>
+              </button>
+            `;
+          }).join("")}
+        </div>
+
+        <div class="filter-strip" role="tablist" aria-label="Asset Kind Filters">
+          ${ASSET_KIND_FILTERS.map((k) => {
+            return `
+              <button type="button" class="filter-pill ${state.assetKindFilter === k.id ? "active" : ""}" data-asset-kind="${esc(k.id)}">
+                <span>${esc(k.label)}</span>
+              </button>
+            `;
+          }).join("")}
+        </div>
+
+        ${
+          filtered.length
+            ? `<div class="asset-reuse-grid">
+                ${filtered
+                  .map((asset) => {
+                    const gamesHtml = (asset.games || [])
+                      .map((g) => `<span class="pill pill-muted mono">${esc(g)}</span>`)
+                      .join("");
+                    const spoilerBadge = asset.spoiler_safe
+                      ? `<span class="pill pill-green">Safe</span>`
+                      : `<span class="pill pill-red">🔒 Spoiler-Locked</span>`;
+                    const pillsHtml = ASSET_USAGE_PILLS.map((p) => {
+                      const isUsed = Boolean(asset.effectiveUses[p.slot]);
+                      const isLocked = !asset.spoiler_safe && p.publicOnly;
+                      const cls = isLocked ? "is-locked" : isUsed ? "is-used" : "";
+                      const prefix = isLocked ? "🔒" : isUsed ? "✓" : "+";
+                      return `
+                        <button
+                          type="button"
+                          class="usage-pill ${cls}"
+                          data-toggle-asset-use="${esc(asset.id)}"
+                          data-slot="${esc(p.slot)}"
+                          data-locked="${isLocked ? "1" : "0"}"
+                          ${isLocked ? "disabled title=\"Spoiler-locked for public store/card/social use\"" : ""}
+                        >
+                          <span>${prefix}</span>
+                          <span>${esc(p.label)}</span>
+                        </button>
+                      `;
+                    }).join("");
+
+                    return `
+                      <article class="asset-reuse-card ${asset.spoiler_safe ? "" : "is-spoiler-locked"}" data-asset-card="${esc(asset.id)}">
+                        <div class="list-item-row">
+                          <strong style="font-size:14px;">${esc(asset.name)}</strong>
+                          <div class="pill-row">
+                            ${spoilerBadge}
+                            ${asset.syncState ? renderSyncStatusBadge(asset.syncState) : ""}
+                          </div>
+                        </div>
+                        <div class="pill-row">
+                          <span class="pill pill-blue">${esc(asset.kind)}</span>
+                          ${gamesHtml}
+                        </div>
+                        <div class="usage-pill-row">
+                          ${pillsHtml}
+                        </div>
+                      </article>
+                    `;
+                  })
+                  .join("")}
+              </div>`
+            : `<div class="small muted">No assets match the current filter.</div>`
+        }
       </div>
     `;
   }
@@ -2418,6 +2671,7 @@
     const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
     const out = [];
     let inList = false;
+    let tableRows = [];
 
     const inlineFormat = (s) => {
       let safe = esc(s);
@@ -2435,13 +2689,43 @@
       }
     };
 
+    const closeTable = () => {
+      if (!tableRows.length) return;
+      const parseCells = (row) =>
+        row
+          .replace(/^\|/, "")
+          .replace(/\|$/, "")
+          .split("|")
+          .map((c) => c.trim());
+      const header = parseCells(tableRows[0]);
+      const isSep = tableRows.length > 1 && /^[\s|:-]+$/.test(tableRows[1]);
+      const bodyStart = isSep ? 2 : 1;
+      const thead = `<thead><tr>${header.map((c) => `<th>${inlineFormat(c)}</th>`).join("")}</tr></thead>`;
+      const tbody = tableRows
+        .slice(bodyStart)
+        .map((r) => `<tr>${parseCells(r).map((c) => `<td>${inlineFormat(c)}</td>`).join("")}</tr>`)
+        .join("");
+      out.push(`<div class="reader-table-wrap"><table class="reader-table">${thead}<tbody>${tbody}</tbody></table></div>`);
+      tableRows = [];
+    };
+
     for (const rawLine of lines) {
       const line = rawLine.trim();
       if (!line) {
         closeList();
+        closeTable();
         continue;
       }
-      if (line.startsWith("### ")) {
+      if (line.startsWith("|") && line.endsWith("|")) {
+        closeList();
+        tableRows.push(line);
+        continue;
+      }
+      closeTable();
+      if (line === "---" || line === "***") {
+        closeList();
+        out.push("<hr />");
+      } else if (line.startsWith("### ")) {
         closeList();
         out.push(`<h3>${inlineFormat(line.slice(4))}</h3>`);
       } else if (line.startsWith("## ")) {
@@ -2465,14 +2749,27 @@
       }
     }
     closeList();
+    closeTable();
     return out.join("\n");
   }
 
-  async function openReaderModal({ targetId, slug, title, metaBadgesHtml, markdown, fallbackBrief }) {
+  async function openReaderModal({
+    targetId,
+    targetType = "devblog",
+    slug,
+    apiBase = "/admin/api/devlogs",
+    cacheKey = "devlogs",
+    title,
+    metaBadgesHtml,
+    markdown,
+    fallbackBrief,
+  }) {
+    const cleanSlug = sanitizeSlug(slug);
     state.modal = {
       kind: "reader",
-      targetId: String(targetId || slug),
-      slug: sanitizeSlug(slug),
+      targetId: String(targetId || cleanSlug),
+      targetType,
+      slug: cleanSlug,
       title,
       markdown: markdown || "",
       feedbackOpen: false,
@@ -2482,14 +2779,16 @@
     $("#reader-meta").innerHTML = metaBadgesHtml || "";
     $("#reader-scroll").scrollTop = 0;
 
-    const cached = state.modal.slug ? state.devlogCache[state.modal.slug] : null;
+    const bucket = cacheKey === "prds" ? state.prdCache : state.devlogCache;
+    const storageKey = cacheKey === "prds" ? PRD_CACHE_KEY : DEVLOG_CACHE_KEY;
+    const cached = cleanSlug ? bucket[cleanSlug] : null;
     const initialMd = markdown || (cached && (cached.markdown || cached.draft_markdown || cached.body)) || "";
     state.modal.markdown = initialMd || fallbackBrief || "";
 
     if (initialMd) {
       $("#reader-body").innerHTML = renderMarkdownSafe(initialMd);
-    } else if (state.modal.slug) {
-      $("#reader-body").innerHTML = `<p class="muted">Loading full article…</p>`;
+    } else if (cleanSlug) {
+      $("#reader-body").innerHTML = `<p class="muted">Loading full document…</p>`;
     } else {
       $("#reader-body").innerHTML = renderMarkdownSafe(fallbackBrief || "No draft text yet.");
     }
@@ -2497,31 +2796,31 @@
     renderReaderFooter();
     $("#reader-modal").classList.remove("hidden");
 
-    if (!initialMd && state.modal.slug) {
+    if (!initialMd && cleanSlug) {
       try {
-        const res = await fetch(`/admin/api/devlogs/${state.modal.slug}`, {
+        const res = await fetch(`${apiBase}/${cleanSlug}`, {
           credentials: "same-origin",
         });
         if (res.ok) {
           const doc = await res.json();
           const fetchedMd = doc.markdown || doc.draft_markdown || doc.body || "";
           if (fetchedMd) {
-            state.devlogCache[state.modal.slug] = doc;
-            storageSet(DEVLOG_CACHE_KEY, state.devlogCache);
-            if (state.modal && state.modal.kind === "reader" && state.modal.slug === sanitizeSlug(slug)) {
+            bucket[cleanSlug] = doc;
+            storageSet(storageKey, bucket);
+            if (state.modal && state.modal.kind === "reader" && state.modal.slug === cleanSlug) {
               state.modal.markdown = fetchedMd;
               $("#reader-body").innerHTML = renderMarkdownSafe(fetchedMd);
             }
           }
         } else if (state.modal && state.modal.kind === "reader") {
           $("#reader-body").innerHTML = renderMarkdownSafe(
-            fallbackBrief || "Draft not synced to /admin/api/devlogs yet."
+            fallbackBrief || `Document not synced to ${apiBase} yet.`
           );
         }
       } catch {
         if (state.modal && state.modal.kind === "reader") {
           $("#reader-body").innerHTML = renderMarkdownSafe(
-            fallbackBrief || "Offline and draft not cached on device yet."
+            fallbackBrief || "Offline and document not cached on device yet."
           );
         }
       }
@@ -2816,6 +3115,71 @@
         return;
       }
 
+      const openPrdBtn = ev.target.closest("[data-open-prd]");
+      if (openPrdBtn) {
+        const slug = openPrdBtn.dataset.openPrd;
+        const prds = (state.views.pulse && state.views.pulse.prds) || [];
+        const prd = prds.find((p) => sanitizeSlug(p.slug) === sanitizeSlug(slug));
+        openReaderModal({
+          targetId: prd ? prd.id : slug,
+          targetType: "prd",
+          slug,
+          apiBase: "/admin/api/prds",
+          cacheKey: "prds",
+          title: prd ? prd.title : slug,
+          metaBadgesHtml: prd
+            ? `<span class="pill pill-amber">${esc(prd.game || "Game PRD")}</span><span class="pill pill-muted mono">${esc(prd.size_kb != null ? `${prd.size_kb} KB` : "")}</span>`
+            : "",
+          fallbackBrief: (prd && prd.summary) || "",
+        });
+        return;
+      }
+
+      const assetFilterBtn = ev.target.closest("[data-asset-filter]");
+      if (assetFilterBtn) {
+        state.assetReuseFilter = assetFilterBtn.dataset.assetFilter;
+        renderWorld();
+        return;
+      }
+
+      const assetKindBtn = ev.target.closest("[data-asset-kind]");
+      if (assetKindBtn) {
+        state.assetKindFilter = assetKindBtn.dataset.assetKind;
+        renderWorld();
+        return;
+      }
+
+      const toggleAssetBtn = ev.target.closest("[data-toggle-asset-use]");
+      if (toggleAssetBtn) {
+        const assetId = toggleAssetBtn.dataset.toggleAssetUse;
+        const slot = toggleAssetBtn.dataset.slot;
+        const isLocked = toggleAssetBtn.dataset.locked === "1";
+        if (isLocked) {
+          showToast("Spoiler-locked: cannot mark for public store/card/social use");
+          return;
+        }
+        const items = (state.views.world && state.views.world.asset_usage_items) || [];
+        const asset = items.find((a) => String(a.id) === String(assetId));
+        if (!asset || !slot) return;
+        const { uses } = getEffectiveAssetUses(asset);
+        const currentVal = Boolean(uses[slot]);
+        if (!currentVal && !asset.spoiler_safe && PUBLIC_ASSET_SLOTS.has(slot)) {
+          showToast("Spoiler-locked: cannot mark for public store/card/social use");
+          return;
+        }
+        submitCommand({
+          type: "toggle_asset_use",
+          target_id: asset.id,
+          target_version: "v1",
+          payload: {
+            asset_id: asset.id,
+            slot,
+            value: !currentVal,
+          },
+        });
+        return;
+      }
+
       // Socials actions
       const copyBtn = ev.target.closest("[data-copy-reply]");
       if (copyBtn) {
@@ -2984,7 +3348,7 @@
           type: "APPROVE",
           target_id: state.modal.targetId,
           target_version: "v1",
-          payload: { decision: "approved", target_type: "devblog" },
+          payload: { decision: "approved", target_type: state.modal.targetType || "devblog" },
         });
         return;
       }
@@ -3010,7 +3374,7 @@
           type: "REQUEST_CHANGES",
           target_id: state.modal.targetId,
           target_version: "v1",
-          payload: { note, target_type: "devblog" },
+          payload: { note, target_type: state.modal.targetType || "devblog" },
           clearDraftId: state.modal.targetId,
         });
       }

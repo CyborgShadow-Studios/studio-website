@@ -4,9 +4,9 @@
  * - Pass-through for POST/commands and auth routes
  */
 
-const SHELL_CACHE = "cs-dir-shell-v2";
-const THUMBS_CACHE = "cs-dir-thumbs-v2";
-const VIEWS_CACHE = "cs-dir-views-v2";
+const SHELL_CACHE = "cs-dir-shell-v3";
+const THUMBS_CACHE = "cs-dir-thumbs-v3";
+const VIEWS_CACHE = "cs-dir-views-v3";
 
 const SHELL_URLS = [
   "/admin/",
@@ -65,7 +65,8 @@ function isThumbAsset(pathname) {
 function isApiViewOrDevlog(pathname) {
   return (
     pathname.startsWith("/admin/api/views/") ||
-    pathname.startsWith("/admin/api/devlogs/")
+    pathname.startsWith("/admin/api/devlogs/") ||
+    pathname.startsWith("/admin/api/prds/")
   );
 }
 
