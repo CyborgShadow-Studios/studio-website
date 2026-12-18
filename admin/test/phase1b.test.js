@@ -825,3 +825,28 @@ test("POST /admin/api/commands accepts set_game_paused and validates payload", a
     globalThis.fetch = prevFetch;
   }
 });
+
+test("GET /admin/api/views/pulse surfaces 404 when DATA_REPO lacks views/pulse.json and 503 when DATA_REPO unset", async () => {
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith("/contents/views/pulse.json")) {
+      return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
+    }
+    throw new Error("unexpected fetch " + url);
+  };
+  try {
+    const headers = await authedHeaders();
+    const r404 = await worker.fetch(new Request("https://cyborgshadow.com/admin/api/views/pulse", { headers }), env);
+    assert.equal(r404.status, 404);
+
+    const brokenEnv = { ...env, DATA_REPO: "" };
+    const bSess = await makeSession(brokenEnv, 4975019);
+    const r503 = await worker.fetch(
+      new Request("https://cyborgshadow.com/admin/api/views/pulse", { headers: { Cookie: `cs_admin=${bSess}` } }),
+      brokenEnv
+    );
+    assert.equal(r503.status, 503);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});

@@ -433,12 +433,28 @@
     const savingCount = pending.filter((c) => c.sync_state === "saving").length;
 
     if (railSummary) {
-      railSummary.textContent = pending.length
-        ? `${pending.length} pending on device`
-        : "All actions synced";
+      if (state.backendError) {
+        railSummary.textContent = "Backend sync error";
+      } else if (state.commandsSyncFailed) {
+        railSummary.textContent = "Command log unreachable";
+      } else {
+        railSummary.textContent = pending.length
+          ? `${pending.length} pending on device`
+          : "All actions synced";
+      }
     }
 
     if (!banner) return;
+    if (state.backendError && pending.length === 0) {
+      banner.classList.remove("hidden");
+      if (countBadge) countBadge.textContent = "!";
+      if (textEl) textEl.textContent = state.backendError;
+      if (retryBtn) {
+        retryBtn.disabled = false;
+        retryBtn.textContent = "Retry Sync";
+      }
+      return;
+    }
     if (pending.length === 0) {
       banner.classList.add("hidden");
       return;
@@ -727,10 +743,14 @@
       let etag = res.headers.get("ETag") || null;
 
       if (res.status === 404) {
+        state.backendError = `Backend Sync Error (HTTP 404 on /views/${tabName}) — check DATA_REPO & DATA_TOKEN in Cloudflare`;
         data = await fetchDirectorFallback(tabName);
+        if (data && typeof data === "object") data._fallback = true;
       } else if (res.ok) {
+        state.backendError = null;
         data = await res.json();
       } else {
+        state.backendError = `Backend Sync Error (HTTP ${res.status} on /views/${tabName})`;
         throw new Error(`HTTP ${res.status}`);
       }
 
@@ -740,20 +760,27 @@
 
       state.views[tabName] = data;
       state.viewMeta[tabName] = { etag, fetchedAt: Date.now() };
-      storageSet(CACHE_PREFIX + tabName, {
-        etag,
-        fetchedAt: state.viewMeta[tabName].fetchedAt,
-        data,
-      });
+      if (!data || !data._fallback) {
+        storageSet(CACHE_PREFIX + tabName, {
+          etag,
+          fetchedAt: state.viewMeta[tabName].fetchedAt,
+          data,
+        });
+      }
 
       updateFreshnessPill();
+      updateOutboxBanner();
       updateNavBadges();
 
       if (tabName === state.tab && changed) {
         renderTabIfSafe(tabName);
       }
-    } catch {
+    } catch (err) {
+      if (!state.backendError) {
+        state.backendError = `Backend Sync Error (${err && err.message ? err.message : "network failure"})`;
+      }
       updateFreshnessPill();
+      updateOutboxBanner();
     }
   }
 
@@ -761,7 +788,12 @@
     if (navigator.onLine === false) return;
     try {
       const res = await fetch("/admin/api/commands", { credentials: "same-origin" });
-      if (!res.ok) return;
+      if (!res.ok) {
+        state.commandsSyncFailed = true;
+        updateOutboxBanner();
+        return;
+      }
+      state.commandsSyncFailed = false;
       const data = await res.json().catch(() => null);
       if (data && Array.isArray(data.commands)) {
         state.serverCommands = data.commands;
@@ -806,9 +838,15 @@
       return;
     }
 
+    if (state.backendError || (view && view._fallback)) {
+      pill.classList.add("is-offline");
+      textEl.textContent = "Backend Sync Error";
+      return;
+    }
+
     if (ageMin === null) {
-      pill.classList.add("is-online");
-      textEl.textContent = "Studio Online";
+      pill.classList.add("is-delayed");
+      textEl.textContent = "Connecting…";
       return;
     }
 
