@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import worker, { makeSession, resetDataCache } from "../src/index.js";
+import worker, { getAllowedGithubIds, makeSession, resetDataCache } from "../src/index.js";
 
 const env = {
   ORIGIN: "https://cyborgshadow.com", ALLOWED_GITHUB_ID: "4975019", GITHUB_CLIENT_ID: "cid",
@@ -9,10 +9,11 @@ const env = {
 };
 const req = (path, cookie) => new Request("https://cyborgshadow.com" + path, { headers: cookie ? { Cookie: cookie } : {} });
 let ghUserId = 4975019;
+let ghUserLogin = "x";
 globalThis.fetch = async (url, init) => {
   url = String(url);
   if (url === "https://github.com/login/oauth/access_token") { const b = JSON.parse(init.body); return Response.json(b.code === "good" ? { access_token: "t" } : { error: "bad" }); }
-  if (url === "https://api.github.com/user") return Response.json({ id: ghUserId, login: "x" });
+  if (url === "https://api.github.com/user") return Response.json({ id: ghUserId, login: ghUserLogin });
   if (url.endsWith("/contents/state.json")) return new Response(JSON.stringify({ agents: [{ id: "a" }], events: [] }));
   if (url.endsWith("/contents/projects")) return Response.json([{ type: "file", name: "shidoku.json" }]);
   if (url.endsWith("/contents/projects/shidoku.json")) return new Response(JSON.stringify({ project: "shidoku", agents: [{ id: "b" }] }));
@@ -51,10 +52,10 @@ test("login redirects to GitHub with state cookie", async () => {
   assert.match(setCookies(r)[0], /^cs_admin_oauth=.+HttpOnly; Secure; SameSite=Lax/);
 });
 
-async function login(code = "good") {
-  const r = await worker.fetch(req("/admin/login"), env);
+async function login(code = "good", targetEnv = env) {
+  const r = await worker.fetch(req("/admin/login"), targetEnv);
   const state = new URL(r.headers.get("Location")).searchParams.get("state");
-  return worker.fetch(req(`/admin/callback?code=${code}&state=${state}`, `cs_admin_oauth=${state}`), env);
+  return worker.fetch(req(`/admin/callback?code=${code}&state=${state}`, `cs_admin_oauth=${state}`), targetEnv);
 }
 
 test("login explains a missing client secret", async () => {
@@ -277,4 +278,84 @@ test("POST /admin/api/feedback validates required fields", async () => {
   assert.equal(res.status, 400);
   const j = await res.json();
   assert.equal(j.ok, false);
+});
+
+test("getAllowedGithubIds parses comma-separated numeric ids and fails closed", () => {
+  assert.deepEqual([...getAllowedGithubIds({ ALLOWED_GITHUB_IDS: " 4975019 , 6351217, , abc, 12x " })], ["4975019", "6351217"]);
+  assert.deepEqual([...getAllowedGithubIds({ ALLOWED_GITHUB_ID: "4975019" })], ["4975019"]);
+  assert.deepEqual([...getAllowedGithubIds({ ALLOWED_GITHUB_IDS: "6351217", ALLOWED_GITHUB_ID: "4975019" })], ["6351217"]);
+  assert.equal(getAllowedGithubIds({ ALLOWED_GITHUB_IDS: " , nope " }).size, 0);
+  assert.equal(getAllowedGithubIds({}).size, 0);
+});
+
+test("ALLOWED_GITHUB_IDS allows multiple developers, attributes actions to their login, and revokes on removal", async () => {
+  const multiEnv = { ...env, ALLOWED_GITHUB_ID: undefined, ALLOWED_GITHUB_IDS: "4975019, 6351217" };
+  const prevFetch = globalThis.fetch;
+  let lastCommandRecord = null;
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u.includes("/contents/commands/")) {
+      if (!init?.method || init.method === "GET") return new Response("Not Found", { status: 404 });
+      if (init.method === "PUT") {
+        const body = JSON.parse(init.body);
+        const line = Buffer.from(body.content, "base64").toString("utf8").trim().split("\n").pop();
+        lastCommandRecord = JSON.parse(line);
+        return Response.json({ content: { name: "2026-12.jsonl" } }, { status: 201 });
+      }
+    }
+    if (u.endsWith("/contents/feedback_inbox.json")) {
+      if (!init?.method || init.method === "GET") return new Response("Not Found", { status: 404 });
+      if (init.method === "PUT") return Response.json({ content: { name: "feedback_inbox.json" } }, { status: 201 });
+    }
+    return prevFetch(url, init);
+  };
+  try {
+    // Second developer (@Balakay) signs in
+    ghUserId = 6351217;
+    ghUserLogin = "Balakay";
+    const r = await login("good", multiEnv);
+    assert.equal(r.status, 302);
+    const blakeCookie = setCookies(r).find((c) => c.startsWith("cs_admin=")).split(";")[0];
+
+    const cmdRes = await worker.fetch(new Request("https://cyborgshadow.com/admin/api/commands", {
+      method: "POST",
+      headers: { Cookie: blakeCookie, "Content-Type": "application/json", Origin: "https://cyborgshadow.com" },
+      body: JSON.stringify({ command_id: "cmd-blake-1", type: "COMMENT", target_id: "t1", payload: { note: "hi" } }),
+    }), multiEnv);
+    assert.equal(cmdRes.status, 200);
+    assert.equal(lastCommandRecord.actor, "balakay");
+
+    const fbRes = await worker.fetch(new Request("https://cyborgshadow.com/admin/api/feedback", {
+      method: "POST",
+      headers: { Cookie: blakeCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ target_type: "asset", target_id: "a1", status: "comment", note: "looks good" }),
+    }), multiEnv);
+    assert.equal(fbRes.status, 200);
+    assert.equal((await fbRes.json()).entry.author, "Balakay (Mobile)");
+
+    // Removing Blake immediately invalidates his existing signed session
+    const revokedEnv = { ...env, ALLOWED_GITHUB_ID: undefined, ALLOWED_GITHUB_IDS: "4975019" };
+    assert.equal((await worker.fetch(req("/admin/", blakeCookie), revokedEnv)).status, 401);
+
+    // Primary director (CyborgShadow) still gets "brandon" / "Brandon (Mobile)"
+    ghUserId = 4975019;
+    ghUserLogin = "CyborgShadow";
+    const br = await login("good", multiEnv);
+    const brandonCookie = setCookies(br).find((c) => c.startsWith("cs_admin=")).split(";")[0];
+    await worker.fetch(new Request("https://cyborgshadow.com/admin/api/commands", {
+      method: "POST",
+      headers: { Cookie: brandonCookie, "Content-Type": "application/json", Origin: "https://cyborgshadow.com" },
+      body: JSON.stringify({ command_id: "cmd-brandon-1", type: "COMMENT", target_id: "t1", payload: { note: "hi" } }),
+    }), multiEnv);
+    assert.equal(lastCommandRecord.actor, "brandon");
+
+    // Unlisted user is still rejected
+    ghUserId = 9999999;
+    ghUserLogin = "stranger";
+    assert.equal((await login("good", multiEnv)).status, 403);
+  } finally {
+    ghUserId = 4975019;
+    ghUserLogin = "x";
+    globalThis.fetch = prevFetch;
+  }
 });

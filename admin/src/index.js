@@ -1,14 +1,15 @@
-// cyborgshadow.com/admin: a Cloudflare Worker that only lets one GitHub account in.
+// cyborgshadow.com/admin: a Cloudflare Worker that only lets allowlisted GitHub accounts in.
 //
 // Every request under /admin goes through this Worker first (wrangler.toml sets
 // run_worker_first), so the brain page, its art and its data are never served to
 // anyone without a valid signed session. Sign-in is GitHub OAuth; after GitHub
-// says who you are, the numeric user id must equal ALLOWED_GITHUB_ID.
+// says who you are, the numeric user id must appear in ALLOWED_GITHUB_IDS
+// (comma-separated numeric GitHub user ids; ALLOWED_GITHUB_ID is also accepted).
 //
 // Secrets (wrangler secret put / dashboard): GITHUB_CLIENT_SECRET, DATA_TOKEN, optional SESSION_SECRET
 // (without SESSION_SECRET, sessions are signed with a key derived from GITHUB_CLIENT_SECRET,
 // so regenerating the OAuth client secret signs everyone out)
-// Vars (wrangler.toml): GITHUB_CLIENT_ID, ALLOWED_GITHUB_ID, DATA_REPO, ORIGIN
+// Vars (wrangler.toml): GITHUB_CLIENT_ID, ALLOWED_GITHUB_IDS, DATA_REPO, ORIGIN
 
 const SESSION_COOKIE = "cs_admin";
 const STATE_COOKIE = "cs_admin_oauth";
@@ -67,18 +68,46 @@ function readCookie(request, name) {
 const cookie = (name, value, maxAge) =>
   `${name}=${value}; Path=/admin; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax`;
 
-// Session = base64url(JSON {uid, exp}) + "." + HMAC. Rotating the signing key signs everyone out.
+// Session = base64url(JSON {uid, exp, login?}) + "." + HMAC. Rotating the signing key signs everyone out.
+const PRIMARY_DIRECTOR_ID = "4975019";
+const NUMERIC_ID_RE = /^\d+$/;
+
+export function getAllowedGithubIds(env) {
+  const raw = String(env?.ALLOWED_GITHUB_IDS || env?.ALLOWED_GITHUB_ID || "");
+  const ids = new Set();
+  for (const part of raw.split(",")) {
+    const id = part.trim();
+    if (NUMERIC_ID_RE.test(id)) ids.add(id);
+  }
+  return ids;
+}
+
+function sessionActor(session) {
+  if (String(session?.uid) === PRIMARY_DIRECTOR_ID) return "brandon";
+  const login = typeof session?.login === "string" ? session.login.trim() : "";
+  return login ? login.toLowerCase() : `github:${session?.uid ?? "unknown"}`;
+}
+
+function sessionAuthor(session) {
+  if (String(session?.uid) === PRIMARY_DIRECTOR_ID) return "Brandon (Mobile)";
+  const login = typeof session?.login === "string" ? session.login.trim() : "";
+  return login ? `${login} (Mobile)` : `GitHub ${session?.uid ?? "unknown"} (Mobile)`;
+}
+
 const sessionKey = (env) =>
   env.SESSION_SECRET || (env.GITHUB_CLIENT_SECRET ? `session-key:v1:${env.GITHUB_CLIENT_SECRET}` : null);
 
-export async function makeSession(env, uid, now = Date.now()) {
-  const body = b64url(enc.encode(JSON.stringify({ uid, exp: now + SESSION_DAYS * 864e5 })));
+export async function makeSession(env, uid, now = Date.now(), login = null) {
+  const payload = { uid, exp: now + SESSION_DAYS * 864e5 };
+  if (typeof login === "string" && login.trim()) payload.login = login.trim();
+  const body = b64url(enc.encode(JSON.stringify(payload)));
   return `${body}.${await hmac(sessionKey(env), body)}`;
 }
 
 export async function readSession(env, request, now = Date.now()) {
   const key = sessionKey(env);
-  if (!key || !env.ALLOWED_GITHUB_ID) return null;
+  const allowed = getAllowedGithubIds(env);
+  if (!key || allowed.size === 0) return null;
   const raw = readCookie(request, SESSION_COOKIE);
   if (!raw) return null;
   const [body, sig] = raw.split(".");
@@ -86,7 +115,7 @@ export async function readSession(env, request, now = Date.now()) {
   try {
     const s = JSON.parse(new TextDecoder().decode(fromB64url(body)));
     if (typeof s.exp !== "number" || s.exp < now) return null;
-    if (String(s.uid) !== String(env.ALLOWED_GITHUB_ID)) return null;
+    if (!allowed.has(String(s.uid))) return null;
     return s;
   } catch {
     return null;
@@ -193,12 +222,16 @@ async function finishLogin(env, request, url) {
     headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "cyborgshadow-admin" },
   });
   const user = userRes.ok ? await userRes.json() : null;
-  if (!user || String(user.id) !== String(env.ALLOWED_GITHUB_ID)) {
+  const allowed = getAllowedGithubIds(env);
+  if (!user || !allowed.has(String(user.id))) {
     const r = page("Not allowed", "<p>That GitHub account can't open this area.</p>", 403);
     r.headers.append("Set-Cookie", clearState);
     return r;
   }
-  return redirect("/admin/", [clearState, cookie(SESSION_COOKIE, await makeSession(env, user.id), SESSION_DAYS * 86400)]);
+  return redirect("/admin/", [
+    clearState,
+    cookie(SESSION_COOKIE, await makeSession(env, user.id, Date.now(), user.login), SESSION_DAYS * 86400),
+  ]);
 }
 
 // ---- brain data: state.json, projects/*.json, and director.json from a private GitHub repo ----
@@ -251,7 +284,7 @@ function base64ToUtf8(b64) {
 
 const LOCAL_QUEUE_HINT = "Grant Contents: Read & Write on DATA_TOKEN to sync mobile feedback automatically";
 
-async function submitFeedback(env, request) {
+async function submitFeedback(env, request, session) {
   let body;
   try {
     body = await request.json();
@@ -280,7 +313,7 @@ async function submitFeedback(env, request) {
     ...(body.game ? { game: String(body.game).trim() } : {}),
     ...(body.path ? { path: String(body.path).trim() } : {}),
     timestamp: new Date().toISOString(),
-    author: "Brandon (Mobile)",
+    author: sessionAuthor(session),
   };
 
   if (!env.DATA_REPO || !env.DATA_TOKEN) {
@@ -539,7 +572,7 @@ function isCsrfRejected(env, request) {
   return false;
 }
 
-async function handlePostCommand(env, request, url) {
+async function handlePostCommand(env, request, url, session) {
   if (isCsrfRejected(env, request)) {
     return secure(Response.json({ ok: false, error: "CSRF validation failed" }, { status: 403 }));
   }
@@ -615,7 +648,7 @@ async function handlePostCommand(env, request, url) {
     ...(body.target_version !== undefined ? { target_version: body.target_version } : {}),
     payload: body.payload !== undefined ? body.payload : {},
     created_at: new Date().toISOString(),
-    actor: "brandon",
+    actor: sessionActor(session),
   };
 
   const localFallback = () =>
@@ -749,10 +782,10 @@ export default {
       return loginPage();
     }
 
-    if (isFeedbackPost) return submitFeedback(env, request);
+    if (isFeedbackPost) return submitFeedback(env, request, session);
     if (isCommandPost) {
       try {
-        return await handlePostCommand(env, request, url);
+        return await handlePostCommand(env, request, url, session);
       } catch (e) {
         return secure(Response.json({ ok: false, error: String(e.message || e) }, { status: 502 }));
       }

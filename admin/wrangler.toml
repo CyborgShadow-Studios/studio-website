@@ -17,7 +17,7 @@ not_found_handling = "none"
 
 [vars]
 ORIGIN = "https://cyborgshadow.com"
-ALLOWED_GITHUB_ID = "4975019"    # CyborgShadow's numeric GitHub id (logins can be renamed, ids can't)
+ALLOWED_GITHUB_IDS = "4975019,6351217"  # Comma-separated numeric GitHub ids (CyborgShadow, Balakay); ids can't be renamed
 DATA_REPO = "CyborgShadow-Studios/studio-portal-data"
 GITHUB_CLIENT_ID = "Ov23lia0zJ5POSoP1miu"
 

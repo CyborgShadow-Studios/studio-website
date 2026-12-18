@@ -2,7 +2,7 @@
 
 `cyborgshadow.com/admin` is a small Cloudflare Worker that sits in front of everything under `/admin`. GitHub Pages still serves the rest of the site.
 
-- **Who gets in:** anyone can press "Sign in with GitHub", but the Worker only issues a session when GitHub reports user id `4975019` (CyborgShadow). The id is checked, not the login name, because logins can be renamed.
+- **Who gets in:** anyone can press "Sign in with GitHub", but the Worker only issues a session when GitHub reports a numeric user id listed in `ALLOWED_GITHUB_IDS` in `wrangler.toml` (comma-separated; `ALLOWED_GITHUB_ID` is also accepted). Numeric ids are checked instead of login names because logins can be renamed. Commands and feedback are attributed to the signed-in user.
 - **Server-side:** `run_worker_first` means the page, its script, its art and its data all go through the session check. Without a valid session you only get the sign-in screen (and its two pictures). `/admin/api/state` answers 401.
 - **Session:** an HMAC-signed cookie (`cs_admin`, HttpOnly, Secure, SameSite=Lax, path `/admin`) that lasts 7 days. Rotating `SESSION_SECRET` (or, if unset, the OAuth client secret) signs out every browser. The OAuth `state` is checked against a short-lived cookie, so sign-in links can't be forged. The GitHub token is used once to read who you are and is not stored.
 - **Data:** the brain's live data does **not** live in this public repo. The Worker reads it from the private repo `CyborgShadow-Studios/studio-portal-data`: `state.json` plus one `projects/<project>.json` per project, cached for 20 seconds. The page polls every 30 seconds.
