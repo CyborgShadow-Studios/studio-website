@@ -983,3 +983,57 @@ test("GET /admin/api/commands?include_prev=1 merges previous month JSONL + comma
     globalThis.fetch = prevFetch;
   }
 });
+
+test("POST /admin/api/commands validates and accepts SET_MARKETING_STAGE lifecycle toggles and controlled spoiler overrides", async () => {
+  const prevFetch = globalThis.fetch;
+  const inboxPuts = [];
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u.includes("/contents/commands/inbox/") && init && init.method === "PUT") {
+      inboxPuts.push(JSON.parse(init.body));
+      return Response.json({ content: { sha: "oksha" } }, { status: 201 });
+    }
+    throw new Error("unexpected fetch " + u);
+  };
+  try {
+    const headers = await authedHeaders({ "Content-Type": "application/json" });
+    const badStage = await worker.fetch(
+      new Request("https://cyborgshadow.com/admin/api/commands", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          command_id: "cmd-mkt-bad",
+          type: "SET_MARKETING_STAGE",
+          target_id: "t2",
+          prefer_inbox: true,
+          payload: { game: "t2", stage: "bogus_stage" },
+        }),
+      }),
+      env
+    );
+    assert.equal(badStage.status, 400);
+
+    const okStage = await worker.fetch(
+      new Request("https://cyborgshadow.com/admin/api/commands", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          command_id: "cmd-mkt-t2-teaser",
+          type: "SET_MARKETING_STAGE",
+          target_id: "t2",
+          prefer_inbox: true,
+          payload: { game: "t2", stage: "teaser", unlock_spoilers: ["valley hoist"] },
+        }),
+      }),
+      env
+    );
+    assert.equal(okStage.status, 200);
+    assert.equal(inboxPuts.length, 1);
+    const decoded = JSON.parse(Buffer.from(inboxPuts[0].content, "base64").toString("utf8"));
+    assert.equal(decoded.type, "SET_MARKETING_STAGE");
+    assert.equal(decoded.payload.stage, "teaser");
+    assert.deepEqual(decoded.payload.unlock_spoilers, ["valley hoist"]);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});

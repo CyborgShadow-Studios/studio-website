@@ -132,10 +132,20 @@
     ASSET_USAGE_PILLS.filter((p) => p.publicOnly).map((p) => p.slot)
   );
 
+  const MARKETING_STAGES_UI = [
+    { id: "unannounced", label: "Unannounced", pillClass: "pill-muted" },
+    { id: "teaser", label: "Teaser", pillClass: "pill-violet" },
+    { id: "coming_soon", label: "Coming Soon", pillClass: "pill-blue" },
+    { id: "launch", label: "Launch", pillClass: "pill-green" },
+    { id: "post_launch", label: "Post-Launch", pillClass: "pill-amber" },
+  ];
+  const MARKETING_STAGE_BY_ID = Object.fromEntries(MARKETING_STAGES_UI.map((s) => [s.id, s]));
+
   const state = {
     tab: "pulse",
     registry: null,
     showScopeComposer: false,
+    openMarketingSpoilerGames: new Set(),
     views: { pulse: null, review: null, world: null, socials: null, qa: null },
     viewMeta: {
       pulse: { etag: null, fetchedAt: 0 },
@@ -1820,6 +1830,176 @@
     return getPausedGameSet(viewOverride).has(gid);
   }
 
+  function getEffectiveMarketingLifecycles() {
+    const socList = (state.views.socials && Array.isArray(state.views.socials.marketing_lifecycles))
+      ? state.views.socials.marketing_lifecycles
+      : [];
+    const regGames = (state.registry && Array.isArray(state.registry.games)) ? state.registry.games : [];
+    const byKey = new Map();
+    const seedRow = (key, raw) => {
+      const k = String(key || "").trim().toLowerCase();
+      if (!k) return;
+      const mkt = (raw && raw.marketing && typeof raw.marketing === "object") ? raw.marketing : raw || {};
+      byKey.set(k, {
+        key: k,
+        id: String(raw.id || GAME_KEY_TO_ID[k] || k),
+        label: String(raw.label || k.toUpperCase()),
+        title: String(raw.title || raw.display_title || k.toUpperCase()),
+        stage: String(mkt.stage || raw.stage || (k === "t1" ? "coming_soon" : "unannounced")).toLowerCase(),
+        teaser_terms: Array.isArray(mkt.teaser_terms) ? [...mkt.teaser_terms] : [],
+        core_terms: Array.isArray(mkt.core_terms) ? [...mkt.core_terms] : [],
+        endgame_blackout_terms: Array.isArray(mkt.endgame_blackout_terms) ? [...mkt.endgame_blackout_terms] : [],
+        unlocked_spoilers: Array.isArray(mkt.unlocked_spoilers) ? mkt.unlocked_spoilers.map((x) => String(x).toLowerCase()) : [],
+        sync_state: null,
+      });
+    };
+    for (const rg of regGames) seedRow(rg.key, rg);
+    for (const sg of socList) seedRow(sg.key, sg);
+    for (const defKey of ["t1", "t2", "t3", "t4", "t5", "t6"]) {
+      if (!byKey.has(defKey)) seedRow(defKey, { key: defKey, label: defKey.toUpperCase(), title: defKey.toUpperCase() });
+    }
+
+    for (const cmd of getAllCommandsChronological()) {
+      if (cmd.type !== "SET_MARKETING_STAGE" && cmd.type !== "set_marketing_stage") continue;
+      const p = cmd.payload || {};
+      const rawGame = String(p.game || cmd.target_id || "").trim().toLowerCase();
+      const k = GAME_ID_TO_KEY[rawGame] || rawGame;
+      const entry = byKey.get(k);
+      if (!entry) continue;
+      const nextStage = String(p.stage || "").trim().toLowerCase();
+      if (MARKETING_STAGE_BY_ID[nextStage]) {
+        entry.stage = nextStage;
+      }
+      if (Array.isArray(p.unlock_spoilers)) {
+        for (const u of p.unlock_spoilers) {
+          const us = String(u || "").trim().toLowerCase();
+          if (us && !entry.unlocked_spoilers.includes(us)) entry.unlocked_spoilers.push(us);
+        }
+      }
+      if (Array.isArray(p.lock_spoilers)) {
+        const lockSet = new Set(p.lock_spoilers.map((x) => String(x || "").trim().toLowerCase()));
+        entry.unlocked_spoilers = entry.unlocked_spoilers.filter((x) => !lockSet.has(x));
+      }
+      entry.sync_state = cmd.sync_state || "synced";
+    }
+    return Array.from(byKey.values());
+  }
+
+  function getEffectiveGameMarketing(gameKeyOrId) {
+    const raw = String(gameKeyOrId || "").trim().toLowerCase();
+    const k = GAME_ID_TO_KEY[raw] || raw;
+    return getEffectiveMarketingLifecycles().find((m) => m.key === k) || {
+      key: k || "t1",
+      stage: k === "t1" ? "coming_soon" : "unannounced",
+      teaser_terms: [],
+      core_terms: [],
+      endgame_blackout_terms: [],
+      unlocked_spoilers: [],
+      sync_state: null,
+    };
+  }
+
+  function isEffectiveAssetSpoilerSafe(asset) {
+    if (!asset) return false;
+    const home = String(asset.home_game || (Array.isArray(asset.games) && asset.games[0]) || "").trim().toLowerCase();
+    const tier = String(asset.spoiler_tier || "").trim().toLowerCase();
+    if (!home || !tier) return Boolean(asset.spoiler_safe);
+    const mkt = getEffectiveGameMarketing(home);
+    const aid = String(asset.id || "").trim().toLowerCase();
+    if (aid && mkt.unlocked_spoilers.includes(aid)) return true;
+    if (tier === "endgame") return false;
+    if (tier === "teaser") return mkt.stage !== "unannounced";
+    return mkt.stage === "coming_soon" || mkt.stage === "launch" || mkt.stage === "post_launch";
+  }
+
+  function renderMarketingLifecyclesCardHtml() {
+    const rows = getEffectiveMarketingLifecycles();
+    return `
+      <div class="section-head">
+        <h2>Marketing Lifecycles &amp; Spoiler Gates</h2>
+        <span class="pill pill-blue">Live Toggle</span>
+      </div>
+      <div class="card" style="margin-bottom:12px;">
+        <div class="small muted" style="margin-bottom:10px;">
+          Tap any game's stage to unlock its public marketing &amp; asset tiers automatically (<strong>Unannounced</strong> → <strong>Teaser</strong> → <strong>Coming Soon</strong> → <strong>Launch</strong> → <strong>Post-Launch</strong>). Endgame bosses &amp; twists stay locked unless you explicitly tap a chip below to release one.
+        </div>
+        <div class="list-stack">
+          ${rows.map((row) => {
+            const stMeta = MARKETING_STAGE_BY_ID[row.stage] || MARKETING_STAGES_UI[0];
+            const isOpen = state.openMarketingSpoilerGames.has(row.key);
+            const unlSet = new Set(row.unlocked_spoilers || []);
+            const controllableTerms = [
+              ...(row.core_terms || []).map((t) => ({ term: t, tier: "core" })),
+              ...(row.endgame_blackout_terms || []).map((t) => ({ term: t, tier: "endgame" })),
+            ];
+            return `
+              <div class="list-item" data-mkt-game-card="${esc(row.key)}">
+                <div class="list-item-row" style="flex-wrap:wrap;gap:6px;">
+                  <div class="pill-row">
+                    <span class="pill pill-amber mono">${esc(row.label)}</span>
+                    <strong style="font-size:14px;">${esc(row.title)}</strong>
+                  </div>
+                  <div class="pill-row">
+                    <span class="pill ${stMeta.pillClass}">${esc(stMeta.label)}</span>
+                    ${unlSet.size ? `<span class="pill pill-violet">🔓 ${unlSet.size} Released</span>` : ""}
+                    ${row.sync_state ? renderSyncStatusBadge(row.sync_state) : ""}
+                  </div>
+                </div>
+                <div class="filter-strip" role="group" aria-label="${esc(row.label)} Marketing Stage" style="margin-top:8px;">
+                  ${MARKETING_STAGES_UI.map((st) => `
+                    <button
+                      type="button"
+                      class="filter-pill ${row.stage === st.id ? "active" : ""}"
+                      data-set-mkt-game="${esc(row.key)}"
+                      data-set-mkt-stage="${esc(st.id)}"
+                    >
+                      <span>${esc(st.label)}</span>
+                    </button>
+                  `).join("")}
+                </div>
+                ${(controllableTerms.length || unlSet.size) ? `
+                  <div style="margin-top:8px;">
+                    <button type="button" class="btn btn-sm btn-ghost" data-toggle-mkt-drawer="${esc(row.key)}">
+                      ${isOpen ? "Hide" : "Controlled Spoilers &amp; Terms"} (${controllableTerms.length}${unlSet.size ? ` · ${unlSet.size} unlocked` : ""})
+                    </button>
+                    ${isOpen ? `
+                      <div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.08);">
+                        <div class="small muted" style="margin-bottom:6px;">Tap any gated term to intentionally release (🔓) or re-lock (🔒) it for ${esc(row.label)} marketing:</div>
+                        <div class="pill-row" style="flex-wrap:wrap;gap:6px;">
+                          ${controllableTerms.map(({ term, tier }) => {
+                            const low = String(term).toLowerCase();
+                            const isUnl = unlSet.has(low);
+                            const autoOpen = tier === "core" && (row.stage === "coming_soon" || row.stage === "launch" || row.stage === "post_launch");
+                            const labelPrefix = isUnl ? "🔓" : autoOpen ? "✓" : "🔒";
+                            const pillCls = isUnl ? "pill-green" : autoOpen ? "pill-blue" : tier === "endgame" ? "pill-red" : "pill-muted";
+                            return `
+                              <button
+                                type="button"
+                                class="pill ${pillCls}"
+                                style="cursor:pointer;border:1px solid rgba(255,255,255,0.16);"
+                                data-toggle-mkt-spoiler="${esc(low)}"
+                                data-mkt-game="${esc(row.key)}"
+                                data-mkt-stage="${esc(row.stage)}"
+                                data-mkt-unlocked="${isUnl ? "1" : "0"}"
+                                title="${tier === "endgame" ? "Endgame blackout term (tap to override/lock)" : "Core term (auto-opens at Coming Soon, or tap to release early in Teaser)"}"
+                              >
+                                ${labelPrefix} ${esc(term)}
+                              </button>
+                            `;
+                          }).join("")}
+                        </div>
+                      </div>
+                    ` : ""}
+                  </div>
+                ` : ""}
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </div>
+    `;
+  }
+
   function inferReviewGameIds(rawGame, rawId) {
     const s = `${String(rawGame || "")} ${String(rawId || "")}`.toLowerCase();
     const matched = new Set();
@@ -3014,6 +3194,8 @@
     const activeView = hasWbs && state.gamePulseView === "wbs" ? "wbs" : "overview";
 
     const gPaused = isGamePaused(g.id || g.key, view);
+    const gMkt = getEffectiveGameMarketing(g.key || g.id);
+    const gMktMeta = MARKETING_STAGE_BY_ID[gMkt.stage] || MARKETING_STAGES_UI[0];
     const heroCardHtml = `
       <div class="card card-lantern">
         <div class="health-hero">
@@ -3021,6 +3203,7 @@
             <div class="pill-row">
               <span class="pill pill-amber mono">${esc(g.short_code)}</span>
               <span class="pill ${readinessPillClass(g.readiness_light)}">${esc(g.readiness_label)}</span>
+              <span class="pill ${gMktMeta.pillClass}" title="Marketing Lifecycle Stage">📣 ${esc(gMktMeta.label)}</span>
               ${gPaused ? `<span class="pill pill-muted">⏸ Paused · Dispatch held</span>` : ""}
               ${g.test_pass_count ? `<span class="pill pill-blue mono">${esc(g.test_pass_count)}</span>` : ""}
               <button type="button" class="btn btn-ghost btn-sm" data-toggle-game-pause="${esc(g.id)}" data-paused="${gPaused ? "1" : "0"}" style="margin-left:auto;">${gPaused ? "▶ Resume game" : "⏸ Pause game"}</button>
@@ -3040,6 +3223,19 @@
           <span class="pill pill-amber mono">${esc(counts.p1_open)} P1 Open</span>
           <span class="pill pill-muted mono">${esc(counts.p2_open)} P2 Open</span>
           <span class="small muted">${esc(g.formula_note || "")}</span>
+        </div>
+        <div class="filter-strip" role="group" aria-label="${esc(g.short_code)} Marketing Lifecycle" style="margin-top:10px;">
+          <span class="small muted" style="align-self:center;margin-right:4px;">Marketing:</span>
+          ${MARKETING_STAGES_UI.map((st) => `
+            <button
+              type="button"
+              class="filter-pill ${gMkt.stage === st.id ? "active" : ""}"
+              data-set-mkt-game="${esc(gMkt.key)}"
+              data-set-mkt-stage="${esc(st.id)}"
+            >
+              <span>${esc(st.label)}</span>
+            </button>
+          `).join("")}
         </div>
       </div>
       ${hasWbs ? `
@@ -3597,7 +3793,7 @@
       if (!slot) continue;
       const nextVal =
         typeof cmd.payload?.value === "boolean" ? cmd.payload.value : !Boolean(uses[slot]);
-      if (nextVal && !asset.spoiler_safe && PUBLIC_ASSET_SLOTS.has(slot)) {
+      if (nextVal && !isEffectiveAssetSpoilerSafe(asset) && PUBLIC_ASSET_SLOTS.has(slot)) {
         continue;
       }
       uses[slot] = nextVal;
@@ -3609,8 +3805,9 @@
   function renderAssetUsageSectionHtml(view) {
     const rawItems = view.asset_usage_items || [];
     const enriched = rawItems.map((it) => {
-      const { uses, syncState } = getEffectiveAssetUses(it);
-      return { ...it, effectiveUses: uses, syncState };
+      const effSafe = isEffectiveAssetSpoilerSafe(it);
+      const { uses, syncState } = getEffectiveAssetUses({ ...it, spoiler_safe: effSafe });
+      return { ...it, spoiler_safe: effSafe, effectiveUses: uses, syncState };
     });
 
     const totalCount = enriched.length;
@@ -3959,6 +4156,8 @@
           })
           .join("")}
       </div>
+
+      ${renderMarketingLifecyclesCardHtml()}
 
       <div class="section-head">
         <h2>30-Day Calendar (${state.showAllCalendar ? queue.length : Math.min(7, queue.length)} of ${queue.length})</h2>
@@ -6195,6 +6394,57 @@
         return;
       }
 
+      // Marketing Lifecycle Stage & Controlled Spoiler Toggles
+      const mktStageBtn = ev.target.closest("[data-set-mkt-game]");
+      if (mktStageBtn) {
+        const gkey = String(mktStageBtn.dataset.setMktGame || "").trim().toLowerCase();
+        const nextStage = String(mktStageBtn.dataset.setMktStage || "").trim().toLowerCase();
+        if (gkey && MARKETING_STAGE_BY_ID[nextStage]) {
+          submitCommand({
+            type: "SET_MARKETING_STAGE",
+            target_id: gkey,
+            target_version: "v1",
+            payload: { game: gkey, stage: nextStage },
+          });
+          showToast(`${gkey.toUpperCase()} marketing → ${MARKETING_STAGE_BY_ID[nextStage].label}`);
+          renderPulse();
+          renderWorld();
+          renderSocials();
+        }
+        return;
+      }
+
+      const mktDrawerBtn = ev.target.closest("[data-toggle-mkt-drawer]");
+      if (mktDrawerBtn) {
+        const gkey = String(mktDrawerBtn.dataset.toggleMktDrawer || "").trim().toLowerCase();
+        if (state.openMarketingSpoilerGames.has(gkey)) state.openMarketingSpoilerGames.delete(gkey);
+        else state.openMarketingSpoilerGames.add(gkey);
+        renderSocials();
+        return;
+      }
+
+      const mktSpoilerBtn = ev.target.closest("[data-toggle-mkt-spoiler]");
+      if (mktSpoilerBtn) {
+        const term = String(mktSpoilerBtn.dataset.toggleMktSpoiler || "").trim().toLowerCase();
+        const gkey = String(mktSpoilerBtn.dataset.mktGame || "").trim().toLowerCase();
+        const curStage = String(mktSpoilerBtn.dataset.mktStage || "unannounced").trim().toLowerCase();
+        const wasUnlocked = mktSpoilerBtn.dataset.mktUnlocked === "1";
+        if (term && gkey) {
+          submitCommand({
+            type: "SET_MARKETING_STAGE",
+            target_id: gkey,
+            target_version: "v1",
+            payload: wasUnlocked
+              ? { game: gkey, stage: curStage, lock_spoilers: [term] }
+              : { game: gkey, stage: curStage, unlock_spoilers: [term] },
+          });
+          showToast(`${wasUnlocked ? "Locked" : "Released"} "${term}" for ${gkey.toUpperCase()}`);
+          renderWorld();
+          renderSocials();
+        }
+        return;
+      }
+
       // Review hide-paused toggle
       const hidePausedBtn = ev.target.closest("[data-toggle-hide-paused]");
       if (hidePausedBtn) {
@@ -6509,8 +6759,8 @@
         if (!asset || !slot) return;
         const { uses } = getEffectiveAssetUses(asset);
         const currentVal = Boolean(uses[slot]);
-        if (!currentVal && !asset.spoiler_safe && PUBLIC_ASSET_SLOTS.has(slot)) {
-          showToast("Spoiler-locked: cannot mark for public store/card/social use");
+        if (!currentVal && !isEffectiveAssetSpoilerSafe(asset) && PUBLIC_ASSET_SLOTS.has(slot)) {
+          showToast("Spoiler-locked: advance game marketing stage or unlock asset first");
           return;
         }
         submitCommand({

@@ -23,6 +23,7 @@ const DEVLOG_SLUG_RE = /^[a-z0-9_-]+$/;
 const PRD_SLUG_RE = /^[a-z0-9_-]+$/;
 const GAME_SLUG_RE = /^[a-z0-9_-]+$/;
 const GAME_TOKEN_RE = /^(t\d{1,2}|tc-[a-z0-9-]+)$/;
+const MARKETING_STAGE_SET = new Set(["unannounced", "teaser", "coming_soon", "launch", "post_launch"]);
 const COMMAND_TYPES = new Set([
   "APPROVE",
   "REQUEST_CHANGES",
@@ -38,6 +39,8 @@ const COMMAND_TYPES = new Set([
   "set_game_paused",
   "set_active_focus",
   "SET_ACTIVE_FOCUS",
+  "set_marketing_stage",
+  "SET_MARKETING_STAGE",
   "SUBMIT_SPEC",
   "CREATE_WORK_ITEM",
   "pin_comment",
@@ -712,6 +715,31 @@ async function handlePostCommand(env, request, url, session) {
       return secure(
         Response.json(
           { ok: false, error: "SET_ACTIVE_FOCUS requires valid game token (t1..tN or tc-*)" },
+          { status: 400 }
+        )
+      );
+    }
+  }
+  if (type === "set_marketing_stage" || type === "SET_MARKETING_STAGE") {
+    const p = body.payload;
+    const rawGame = p && typeof p === "object" && typeof p.game === "string" ? p.game.trim().toLowerCase() : targetId.toLowerCase();
+    const rawStage = p && typeof p === "object" && typeof p.stage === "string" ? p.stage.trim().toLowerCase() : "";
+    const badList = (arr) => arr !== undefined && (!Array.isArray(arr) || arr.some((x) => typeof x !== "string" || !x.trim() || x.length > 80));
+    if (
+      !p ||
+      typeof p !== "object" ||
+      Array.isArray(p) ||
+      !GAME_TOKEN_RE.test(rawGame) ||
+      !MARKETING_STAGE_SET.has(rawStage) ||
+      badList(p.unlock_spoilers) ||
+      badList(p.lock_spoilers)
+    ) {
+      return secure(
+        Response.json(
+          {
+            ok: false,
+            error: "SET_MARKETING_STAGE requires payload { game: t1..tN|tc-*, stage: unannounced|teaser|coming_soon|launch|post_launch, optional unlock_spoilers/lock_spoilers }",
+          },
           { status: 400 }
         )
       );
