@@ -874,13 +874,21 @@
       let syncState = null;
 
       if (latestCmd) {
-        syncState = latestCmd.sync_state;
-        if (latestCmd.type === "APPROVE" || latestCmd.type === "APPROVE_GATE") {
-          status = "approved";
-        } else if (latestCmd.type === "REQUEST_CHANGES" || latestCmd.type === "COMMENT") {
-          status = "needs_edit";
-          if (latestCmd.payload && latestCmd.payload.note) {
-            note = String(latestCmd.payload.note);
+        const cmdTs = String(latestCmd.created_at || "");
+        const resubTs = String(it.resubmitted_at || "");
+        const isResubmitted =
+          (latestCmd.type === "REQUEST_CHANGES" || latestCmd.type === "COMMENT") &&
+          Boolean(resubTs && (!cmdTs || resubTs > cmdTs)) &&
+          latestCmd.sync_state !== "pending";
+        if (!isResubmitted) {
+          syncState = latestCmd.sync_state;
+          if (latestCmd.type === "APPROVE" || latestCmd.type === "APPROVE_GATE") {
+            status = "approved";
+          } else if (latestCmd.type === "REQUEST_CHANGES" || latestCmd.type === "COMMENT") {
+            status = "needs_edit";
+            if (latestCmd.payload && latestCmd.payload.note) {
+              note = String(latestCmd.payload.note);
+            }
           }
         }
       }
