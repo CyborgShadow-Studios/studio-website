@@ -147,6 +147,7 @@
     pulseSubTab: "studio",
     gamePulseView: "overview",
     wbsCriticalOnly: false,
+    wbsHideDone: true,
     selectedWbsNode: null,
     openWbsWaves: new Set([1, 2, 3]),
     expandedHorizons: new Set(),
@@ -2692,15 +2693,41 @@
     const wbs = g.wbs || { waves: [], edges: [] };
     const waves = wbs.waves || [];
     const critOnly = Boolean(state.wbsCriticalOnly);
+    const hideDone = Boolean(state.wbsHideDone);
     const nodeById = new Map();
+    let totalDoneCount = 0;
     for (const w of waves) {
-      for (const n of w.nodes || []) nodeById.set(n.id, n);
+      for (const n of w.nodes || []) {
+        nodeById.set(n.id, n);
+        if (n.status === "done") totalDoneCount += 1;
+      }
     }
+
+    const urgencyRank = (n) => {
+      if (n.status === "in_progress") return 0;
+      if (n.status === "pending_review") return 1;
+      if (n.status !== "done" && !n.is_blocked) return 2;
+      if (n.status !== "done") return 3;
+      return 4;
+    };
+    const sortAndFilterNodes = (nodes) =>
+      (nodes || [])
+        .filter((n) => (!critOnly || n.on_critical_path) && (!hideDone || n.status !== "done"))
+        .slice()
+        .sort((a, b) => {
+          const ra = urgencyRank(a);
+          const rb = urgencyRank(b);
+          if (ra !== rb) return ra - rb;
+          return (Number(b.leverage_score) || 0) - (Number(a.leverage_score) || 0);
+        });
 
     return `
       <div class="card wbs-flow-card">
         <div class="wbs-toolbar">
           <div class="pill-row">
+            <button type="button" class="btn btn-sm ${hideDone ? "btn-amber" : ""}" id="toggle-wbs-done" aria-pressed="${hideDone ? "true" : "false"}">
+              ${hideDone ? `✓ Hiding Done (${totalDoneCount})` : `Show All (Hide ${totalDoneCount} Done)`}
+            </button>
             <button type="button" class="btn btn-sm ${critOnly ? "btn-amber" : ""}" id="toggle-wbs-critical" aria-pressed="${critOnly ? "true" : "false"}">
               🔥 Critical Path Only
             </button>
@@ -2720,7 +2747,8 @@
             <svg class="wbs-svg-layer" id="wbs-svg-layer" aria-hidden="true"></svg>
             <div class="wbs-columns">
               ${waves.map((w) => {
-                const visibleNodes = (w.nodes || []).filter((n) => !critOnly || n.on_critical_path);
+                const visibleNodes = sortAndFilterNodes(w.nodes);
+                const waveAllDone = w.total > 0 && w.done >= w.total;
                 return `
                   <div class="wbs-wave-col">
                     <div class="wbs-wave-head">
@@ -2732,6 +2760,11 @@
                         const stCls = getWbsNodeStatusClass(n);
                         const stLbl = getWbsNodeStatusLabel(n);
                         const isSel = state.selectedWbsNode === n.id;
+                        const isDone = n.status === "done";
+                        const openBlockerCount = (n.blocked_by || []).filter((bid) => {
+                          const u = nodeById.get(bid);
+                          return u && u.status !== "done";
+                        }).length;
                         return `
                           <div class="wbs-node-card ${stCls} ${n.on_critical_path ? "is-critical" : ""} ${isSel ? "is-selected" : ""}" data-wbs-node="${esc(n.id)}" tabindex="0">
                             <div class="wbs-node-top">
@@ -2745,14 +2778,14 @@
                             ${renderStageBreadcrumbsHtml(n)}
                             <div class="wbs-node-foot">
                               <div class="pill-row">
-                                <span class="small mono muted">${n.unblocks_count > 0 ? `🔥 ${n.unblocks_count}` : n.is_blocked ? `⏳ ${n.blocked_by.length}` : "⚡"}</span>
+                                <span class="small mono muted">${isDone ? "✓ Done" : n.unblocks_count > 0 ? `🔥 ${n.unblocks_count}` : n.is_blocked ? `⏳ ${openBlockerCount || n.blocked_by.length}` : "⚡"}</span>
                                 ${renderSpecialistBadgeHtml(n.specialist)}
                               </div>
                               ${n.action_target ? `<button type="button" class="wbs-open-btn" data-action-target="${esc(n.action_target)}">Open ›</button>` : ""}
                             </div>
                           </div>
                         `;
-                      }).join("") : `<div class="small muted" style="padding:8px;">No critical-path nodes in Wave ${esc(w.wave_num)}.</div>`}
+                      }).join("") : `<div class="small muted" style="padding:8px;">${hideDone && waveAllDone ? `All ${esc(w.total)} items done ✓` : `No matching nodes in Wave ${esc(w.wave_num)}.`}</div>`}
                     </div>
                   </div>
                 `;
@@ -2763,7 +2796,8 @@
 
         <div class="wbs-mobile-accordion">
           ${waves.map((w) => {
-            const visibleNodes = (w.nodes || []).filter((n) => !critOnly || n.on_critical_path);
+            const visibleNodes = sortAndFilterNodes(w.nodes);
+            const waveAllDone = w.total > 0 && w.done >= w.total;
             const isOpen = state.openWbsWaves.has(w.wave_num);
             return `
               <div class="wbs-acc-wave">
@@ -2780,8 +2814,9 @@
                       const stCls = getWbsNodeStatusClass(n);
                       const stLbl = getWbsNodeStatusLabel(n);
                       const isSel = state.selectedWbsNode === n.id;
-                      const upChips = (n.blocked_by || []).map((bid) => nodeById.get(bid)).filter(Boolean);
-                      const downChips = (n.blocks || []).map((cid) => nodeById.get(cid)).filter(Boolean);
+                      const isDone = n.status === "done";
+                      const upChips = isDone ? [] : (n.blocked_by || []).map((bid) => nodeById.get(bid)).filter((u) => u && u.status !== "done");
+                      const downChips = isDone ? [] : (n.blocks || []).map((cid) => nodeById.get(cid)).filter((d) => d && d.status !== "done");
                       return `
                         <div class="wbs-acc-node ${stCls} ${n.on_critical_path ? "is-critical" : ""} ${isSel ? "is-selected" : ""}" data-wbs-node="${esc(n.id)}">
                           <div class="list-item-row">
@@ -2802,12 +2837,12 @@
                             </div>
                           ` : ""}
                           <div class="list-item-row">
-                            <span class="small muted">${n.on_critical_path ? "🔥 Critical Path" : `Leverage ${n.leverage_score}`}</span>
+                            <span class="small muted">${isDone ? "✓ Done" : n.on_critical_path ? "🔥 Critical Path" : `Leverage ${n.leverage_score}`}</span>
                             ${n.action_target ? `<button type="button" class="btn btn-sm" data-action-target="${esc(n.action_target)}">Open ›</button>` : ""}
                           </div>
                         </div>
                       `;
-                    }).join("") : `<div class="small muted">No critical-path items in this wave.</div>`}
+                    }).join("") : `<div class="small muted">${hideDone && waveAllDone ? `All ${esc(w.total)} items done ✓` : "No matching items in this wave."}</div>`}
                   </div>
                 ` : ""}
               </div>
@@ -5901,6 +5936,12 @@
       const gameViewBtn = ev.target.closest("[data-game-pulse-view]");
       if (gameViewBtn) {
         state.gamePulseView = gameViewBtn.dataset.gamePulseView === "wbs" ? "wbs" : "overview";
+        renderPulse();
+        return;
+      }
+
+      if (ev.target.closest("#toggle-wbs-done")) {
+        state.wbsHideDone = !state.wbsHideDone;
         renderPulse();
         return;
       }
