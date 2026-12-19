@@ -850,3 +850,136 @@ test("GET /admin/api/views/pulse surfaces 404 when DATA_REPO lacks views/pulse.j
     globalThis.fetch = prevFetch;
   }
 });
+
+test("Underscore slugs in devlogs/PRDs, sharded game views, registry view, t5/t6 pause, SUBMIT_SPEC, and inbox fast-path work", async () => {
+  const prevFetch = globalThis.fetch;
+  const inboxPuts = [];
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u.endsWith("/contents/views/devlogs/copy-draft-continuity_gaps_remaining_proposal.json")) {
+      return new Response(JSON.stringify({ slug: "copy-draft-continuity_gaps_remaining_proposal", markdown: "# Draft" }), { status: 200 });
+    }
+    if (u.endsWith("/contents/views/games/t5.json")) {
+      return new Response(JSON.stringify({ key: "t5", pct: 0, wbs: { nodes: [], edges: [] } }), { status: 200 });
+    }
+    if (u.endsWith("/contents/views/registry.json")) {
+      return new Response(JSON.stringify({ schema_version: 1, active_ship_focus: "t1", games: [] }), { status: 200 });
+    }
+    if (u.includes("/contents/commands/inbox/") && init?.method === "PUT") {
+      inboxPuts.push({ url: u, body: JSON.parse(init.body) });
+      return Response.json({ content: { path: u } }, { status: 201 });
+    }
+    throw new Error("unexpected fetch " + url);
+  };
+  try {
+    const headers = await authedHeaders({
+      "Content-Type": "application/json",
+      Origin: "https://cyborgshadow.com",
+    });
+
+    const devRes = await worker.fetch(
+      new Request("https://cyborgshadow.com/admin/api/devlogs/copy-draft-continuity_gaps_remaining_proposal", { headers }),
+      env
+    );
+    assert.equal(devRes.status, 200);
+    assert.equal((await devRes.json()).slug, "copy-draft-continuity_gaps_remaining_proposal");
+
+    const gameRes = await worker.fetch(new Request("https://cyborgshadow.com/admin/api/games/t5", { headers }), env);
+    assert.equal(gameRes.status, 200);
+    assert.equal((await gameRes.json()).key, "t5");
+
+    const regRes = await worker.fetch(new Request("https://cyborgshadow.com/admin/api/views/registry", { headers }), env);
+    assert.equal(regRes.status, 200);
+
+    // t5/t6 game tokens + prefer_inbox single-PUT zero-conflict fast path
+    const pauseT5 = await worker.fetch(
+      new Request("https://cyborgshadow.com/admin/api/commands", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          command_id: "cmd-t5-pause",
+          type: "set_game_paused",
+          target_id: "t5",
+          prefer_inbox: true,
+          payload: { game: "t5", paused: true },
+        }),
+      }),
+      env
+    );
+    assert.equal(pauseT5.status, 200);
+    assert.equal((await pauseT5.json()).mode, "inbox");
+
+    // SUBMIT_SPEC validation & inbox persistence
+    const badSpec = await worker.fetch(
+      new Request("https://cyborgshadow.com/admin/api/commands", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          command_id: "cmd-spec-empty",
+          type: "SUBMIT_SPEC",
+          target_id: "t5",
+          prefer_inbox: true,
+          payload: { game: "t5", markdown: "   " },
+        }),
+      }),
+      env
+    );
+    assert.equal(badSpec.status, 400);
+
+    const okSpec = await worker.fetch(
+      new Request("https://cyborgshadow.com/admin/api/commands", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          command_id: "cmd-spec-t5",
+          type: "SUBMIT_SPEC",
+          target_id: "t5",
+          prefer_inbox: true,
+          payload: { game: "t5", title: "T5 Scope", markdown: "- Core loop\n- 10 languages", compile_game: true },
+        }),
+      }),
+      env
+    );
+    assert.equal(okSpec.status, 200);
+    assert.equal(inboxPuts.length, 2);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("GET /admin/api/commands?include_prev=1 merges previous month JSONL + commands/inbox/*.json with dedupe", async () => {
+  const prevFetch = globalThis.fetch;
+  const currPath = currentMonthPath();
+  const d = new Date();
+  const prevMonth = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
+  const prevPath = `commands/${prevMonth}.jsonl`;
+
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.endsWith(`/contents/${prevPath}`)) {
+      return new Response(JSON.stringify({ command_id: "dec-1", type: "APPROVE", target_id: "story_intro1" }) + "\n", { status: 200 });
+    }
+    if (u.endsWith(`/contents/${currPath}`)) {
+      return new Response("Not Found", { status: 404 });
+    }
+    if (u.endsWith("/contents/commands/inbox")) {
+      return Response.json([{ type: "file", name: "20270101_inbox1.json" }]);
+    }
+    if (u.endsWith("/contents/commands/inbox/20270101_inbox1.json")) {
+      return new Response(JSON.stringify({ command_id: "jan-inbox-1", type: "pin_comment", target_id: "story_intro2" }), { status: 200 });
+    }
+    throw new Error("unexpected fetch " + url);
+  };
+  try {
+    const headers = await authedHeaders();
+    const res = await worker.fetch(
+      new Request("https://cyborgshadow.com/admin/api/commands?include_prev=1", { headers }),
+      env
+    );
+    assert.equal(res.status, 200);
+    const j = await res.json();
+    assert.deepEqual(j.commands.map((c) => c.command_id), ["dec-1", "jan-inbox-1"]);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});

@@ -17,10 +17,12 @@ const SESSION_DAYS = 7;
 const DATA_CACHE_MS = 20_000;
 const VIEW_CACHE_SECONDS = 60;
 const THUMBS_CACHE_CONTROL = "private, max-age=604800, immutable";
-const VIEW_NAMES = ["pulse", "review", "world", "socials", "qa"];
+const VIEW_NAMES = ["pulse", "pulse_studio", "registry", "review", "world", "socials", "qa"];
 const VIEW_ALLOWLIST = new Set(VIEW_NAMES);
-const DEVLOG_SLUG_RE = /^[a-z0-9-]+$/;
-const PRD_SLUG_RE = /^[a-z0-9-]+$/;
+const DEVLOG_SLUG_RE = /^[a-z0-9_-]+$/;
+const PRD_SLUG_RE = /^[a-z0-9_-]+$/;
+const GAME_SLUG_RE = /^[a-z0-9_-]+$/;
+const GAME_TOKEN_RE = /^(t\d{1,2}|tc-[a-z0-9-]+)$/;
 const COMMAND_TYPES = new Set([
   "APPROVE",
   "REQUEST_CHANGES",
@@ -34,6 +36,10 @@ const COMMAND_TYPES = new Set([
   "resolve_prd_decision",
   "update_work_item",
   "set_game_paused",
+  "set_active_focus",
+  "SET_ACTIVE_FOCUS",
+  "SUBMIT_SPEC",
+  "CREATE_WORK_ITEM",
   "pin_comment",
 ]);
 const COMMANDS_LOCAL_MESSAGE =
@@ -359,6 +365,21 @@ async function submitFeedback(env, request, session) {
       return secure(Response.json({ ok: true, synced: "local_queue", entry, hint: LOCAL_QUEUE_HINT }));
     }
 
+    // Best-effort bridge into unified commands/inbox/ so /admin/api/feedback is never an unread black hole
+    const mappedType = ["needs_edit", "flag_violation", "rejected"].includes(status.toLowerCase())
+      ? "REQUEST_CHANGES"
+      : status.toLowerCase() === "approved"
+        ? "APPROVE"
+        : "COMMENT";
+    writeInboxCommand(env, {
+      command_id: entry.id,
+      type: mappedType,
+      target_id: targetId,
+      payload: { note, target_type: targetType, ...(body.game ? { game: String(body.game).trim() } : {}) },
+      created_at: entry.timestamp,
+      actor: sessionActor(session),
+    }).catch(() => {});
+
     return secure(Response.json({ ok: true, synced: "github", entry }));
   } catch {
     return secure(Response.json({ ok: true, synced: "local_queue", entry, hint: LOCAL_QUEUE_HINT }));
@@ -529,9 +550,65 @@ async function handleGetPrd(env, request, url, slug) {
   );
 }
 
+async function handleGetGameView(env, request, url, slug) {
+  if (!GAME_SLUG_RE.test(slug)) {
+    return secure(Response.json({ error: "Not found" }, { status: 404 }));
+  }
+  if (!env.DATA_REPO || !env.DATA_TOKEN) {
+    return secure(Response.json({ error: "DATA_REPO or DATA_TOKEN is not set" }, { status: 503 }));
+  }
+  return serveEdgeCachedJson(request, url, `/admin/api/games/${slug}`, () =>
+    ghWithEtag(env, `views/games/${slug}.json`)
+  );
+}
+
 function currentCommandsPath(now = Date.now()) {
   const month = new Date(now).toISOString().slice(0, 7);
   return `commands/${month}.jsonl`;
+}
+
+function previousCommandsPath(now = Date.now()) {
+  const d = new Date(now);
+  const prev = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1));
+  return `commands/${prev.toISOString().slice(0, 7)}.jsonl`;
+}
+
+async function ghOptional(env, path) {
+  try {
+    return await ghWithEtag(env, path);
+  } catch {
+    return null;
+  }
+}
+
+async function loadOptionalInboxCommands(env) {
+  try {
+    const listing = await gh(env, "commands/inbox", false);
+    if (!Array.isArray(listing)) return [];
+    const files = listing.filter((f) => f && f.type === "file" && String(f.name || "").endsWith(".json")).slice(-60);
+    const loaded = await Promise.all(
+      files.map((f) => gh(env, `commands/inbox/${encodeURIComponent(f.name)}`, true).catch(() => null))
+    );
+    return loaded.map(parseJsonSafe).filter((obj) => obj && typeof obj === "object" && !Array.isArray(obj));
+  } catch {
+    return [];
+  }
+}
+
+async function writeInboxCommand(env, record) {
+  const safeTs = String(record.created_at || new Date().toISOString()).replace(/[^0-9T]/g, "").slice(0, 15);
+  const safeId = String(record.command_id || "").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
+  const inboxPath = `commands/inbox/${safeTs}_${safeId}.json`;
+  const contentsUrl = `https://api.github.com/repos/${env.DATA_REPO}/contents/${inboxPath}`;
+  const encodedContent = bytesToBase64(enc.encode(JSON.stringify(record) + "\n"));
+  return fetch(contentsUrl, {
+    method: "PUT",
+    headers: { ...ghHeaders(env), "Content-Type": "application/json" },
+    body: JSON.stringify({
+      message: `command(inbox): ${record.type} ${record.target_id} (${record.command_id})`,
+      content: encodedContent,
+    }),
+  });
 }
 
 function parseJsonlLines(text) {
@@ -544,20 +621,37 @@ function parseJsonlLines(text) {
     .filter((obj) => obj && typeof obj === "object" && !Array.isArray(obj));
 }
 
-async function handleGetCommands(env, request, url) {
+async function handleGetCommands(env, request, url, now = Date.now()) {
   if (!env.DATA_REPO || !env.DATA_TOKEN) {
     return secure(Response.json({ commands: [] }));
   }
-  const cmdPath = currentCommandsPath();
+  const cmdPath = currentCommandsPath(now);
+  const prevPath = previousCommandsPath(now);
+  const includePrev = new Date(now).getUTCDate() <= 7 || url.searchParams.get("include_prev") === "1";
   return serveEdgeCachedJson(request, url, "/admin/api/commands", async () => {
-    const file = await ghWithEtag(env, cmdPath);
-    if (!file) {
-      const text = JSON.stringify({ commands: [] });
-      return { text, etag: toWeakEtag(await sha256Hex(text)) };
-    }
-    const commands = parseJsonlLines(file.text);
-    const text = JSON.stringify({ commands });
-    return { text, etag: file.etag || toWeakEtag(await sha256Hex(text)) };
+    const [prevFile, currFile, inboxCmds] = await Promise.all([
+      includePrev ? ghOptional(env, prevPath) : Promise.resolve(null),
+      ghWithEtag(env, cmdPath),
+      loadOptionalInboxCommands(env),
+    ]);
+    const merged = [];
+    const seen = new Set();
+    const pushDedup = (list) => {
+      for (const c of list) {
+        const cid = c && typeof c.command_id === "string" ? c.command_id : "";
+        if (cid && seen.has(cid)) continue;
+        if (cid) seen.add(cid);
+        merged.push(c);
+      }
+    };
+    if (prevFile?.text) pushDedup(parseJsonlLines(prevFile.text));
+    if (currFile?.text) pushDedup(parseJsonlLines(currFile.text));
+    if (inboxCmds.length > 0) pushDedup(inboxCmds);
+
+    const text = JSON.stringify({ commands: merged });
+    const onlyCurr = !prevFile && inboxCmds.length === 0 && currFile?.etag;
+    const etag = onlyCurr ? currFile.etag : toWeakEtag(await sha256Hex(text));
+    return { text, etag };
   });
 }
 
@@ -601,12 +695,35 @@ async function handlePostCommand(env, request, url, session) {
   }
   if (type === "set_game_paused") {
     const p = body.payload;
-    const validGames = new Set(["t1", "t2", "t3", "t4", "tc-2d", "tc-3d", "tc-sc", "tc-g4"]);
     const rawGame = p && typeof p === "object" && typeof p.game === "string" ? p.game.trim().toLowerCase() : targetId.toLowerCase();
-    if (!p || typeof p !== "object" || Array.isArray(p) || typeof p.paused !== "boolean" || !validGames.has(rawGame)) {
+    if (!p || typeof p !== "object" || Array.isArray(p) || typeof p.paused !== "boolean" || !GAME_TOKEN_RE.test(rawGame)) {
       return secure(
         Response.json(
-          { ok: false, error: "set_game_paused requires payload { game: t1..t4|tc-2d..tc-g4, paused: boolean }" },
+          { ok: false, error: "set_game_paused requires payload { game: t1..tN|tc-*, paused: boolean }" },
+          { status: 400 }
+        )
+      );
+    }
+  }
+  if (type === "set_active_focus" || type === "SET_ACTIVE_FOCUS") {
+    const p = body.payload;
+    const rawGame = p && typeof p === "object" && typeof p.game === "string" ? p.game.trim().toLowerCase() : targetId.toLowerCase();
+    if (!GAME_TOKEN_RE.test(rawGame)) {
+      return secure(
+        Response.json(
+          { ok: false, error: "SET_ACTIVE_FOCUS requires valid game token (t1..tN or tc-*)" },
+          { status: 400 }
+        )
+      );
+    }
+  }
+  if (type === "SUBMIT_SPEC" || type === "CREATE_WORK_ITEM") {
+    const p = body.payload;
+    const md = p && typeof p === "object" ? String(p.markdown || p.note || "").trim() : "";
+    if (!p || typeof p !== "object" || Array.isArray(p) || !md) {
+      return secure(
+        Response.json(
+          { ok: false, error: "SUBMIT_SPEC requires payload { markdown, optional title, game, compile_game }" },
           { status: 400 }
         )
       );
@@ -664,6 +781,18 @@ async function handlePostCommand(env, request, url, session) {
 
   if (!env.DATA_REPO || !env.DATA_TOKEN) {
     return localFallback();
+  }
+
+  // Zero-conflict fast path: write immutable per-command inbox file (1 PUT, 0 blob-sha contention)
+  if (body.prefer_inbox === true) {
+    const inboxRes = await writeInboxCommand(env, record);
+    if (inboxRes.ok || inboxRes.status === 422) {
+      await bustEdgeCaches(url.origin);
+      return secure(Response.json({ ok: true, synced: "github", mode: "inbox", command_id: commandId }));
+    }
+    if (inboxRes.status === 403 || inboxRes.status === 401 || inboxRes.status === 404) {
+      return localFallback();
+    }
   }
 
   const cmdPath = currentCommandsPath();
@@ -826,6 +955,14 @@ export default {
       const slug = path.startsWith("/admin/api/prds/") ? path.slice("/admin/api/prds/".length) : "";
       try {
         return await handleGetPrd(env, request, url, slug);
+      } catch (e) {
+        return secure(Response.json({ error: String(e.message || e) }, { status: 502 }));
+      }
+    }
+    if (path === "/admin/api/games" || path.startsWith("/admin/api/games/")) {
+      const slug = path.startsWith("/admin/api/games/") ? path.slice("/admin/api/games/".length) : "";
+      try {
+        return await handleGetGameView(env, request, url, slug);
       } catch (e) {
         return secure(Response.json({ error: String(e.message || e) }, { status: 502 }));
       }

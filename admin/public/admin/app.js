@@ -25,14 +25,12 @@
     },
   };
 
-  const PULSE_SUBTABS = [
+  let PULSE_SUBTABS = [
     { id: "studio", label: "Studio" },
     { id: "t1", label: "T1" },
     { id: "t2", label: "T2" },
     { id: "t3", label: "T3" },
     { id: "t4", label: "T4" },
-    { id: "t5", label: "T5" },
-    { id: "t6", label: "T6" },
   ];
 
   const GAME_KEY_TO_ID = {
@@ -54,6 +52,8 @@
     t2: "t2",
     t3: "t3",
     t4: "t4",
+    t5: "t5",
+    t6: "t6",
   };
 
   const CACHE_PREFIX = "cs_dir_view_v1_";
@@ -121,12 +121,21 @@
     { slot: "devlog_social", label: "Social", publicOnly: true },
   ];
 
+    ASSET_USAGE_PILLS.push(
+      { slot: "steam_profile_background", label: "BG", publicOnly: true },
+      { slot: "steam_library_hero", label: "Hero", publicOnly: true },
+      { slot: "trailer_shot", label: "Trailer", publicOnly: true },
+      { slot: "itch_banner", label: "itch", publicOnly: true },
+      { slot: "gamejolt_header", label: "GJ", publicOnly: true }
+    );
   const PUBLIC_ASSET_SLOTS = new Set(
     ASSET_USAGE_PILLS.filter((p) => p.publicOnly).map((p) => p.slot)
   );
 
   const state = {
     tab: "pulse",
+    registry: null,
+    showScopeComposer: false,
     views: { pulse: null, review: null, world: null, socials: null, qa: null },
     viewMeta: {
       pulse: { etag: null, fetchedAt: 0 },
@@ -489,6 +498,7 @@
           command_id: cmd.command_id,
           type: cmd.type,
           target_id: cmd.target_id,
+          prefer_inbox: true,
           ...(cmd.target_version !== undefined
             ? { target_version: cmd.target_version }
             : {}),
@@ -592,6 +602,10 @@
     const checklists = dir.checklists || {};
 
     if (viewName === "pulse") {
+      const fGame = (state.registry && state.registry.active_focus_game) || {};
+      const fPrice = (fGame.pricing && fGame.pricing.display_price) || "";
+      const fSf = fGame.storefronts || {};
+      const fMs = fGame.milestones || {};
       return {
         generated_at: generatedAt,
         heartbeat: { last_sync_at: generatedAt },
@@ -600,31 +614,31 @@
         storefront_channels: [
           {
             id: "steam-full",
-            name: "Steam Full (App 5863210)",
-            status: "Valve Review (v38)",
+            name: fSf.steam_app_id ? `Steam Full (App ${fSf.steam_app_id})` : "Steam Full",
+            status: "In Review",
             tone: "amber",
-            detail: "$8.88 · Launches Jan 7, 2027",
+            detail: `${fPrice}${fMs.launch_display ? " · " + fMs.launch_display : ""}`.trim() || "Configured in games_registry.json",
           },
           {
             id: "steam-demo",
-            name: "Steam Demo (5872470)",
-            status: "Valve Review",
+            name: fSf.steam_demo_app_id ? `Steam Demo (${fSf.steam_demo_app_id})` : "Steam Demo",
+            status: "In Review",
             tone: "amber",
-            detail: "Free 150m demo + save carryover",
+            detail: (fGame.demo_rule && fGame.demo_rule.summary) || "Demo + save carryover",
           },
           {
             id: "itch",
             name: "itch.io",
             status: "LIVE",
             tone: "green",
-            detail: "Demo & Devlog #1 live",
+            detail: "Demo & Devlogs live",
           },
           {
             id: "gamejolt",
             name: "Game Jolt",
             status: "LIVE",
             tone: "green",
-            detail: "Demo & Devlog #1 live",
+            detail: "Demo & Devlogs live",
           },
         ],
         localization_track: {
@@ -708,6 +722,60 @@
     return adaptDirectorToView(state.directorFallback, viewName);
   }
 
+  function applyRegistryPayload(reg) {
+    if (!reg || typeof reg !== "object") return;
+    state.registry = reg;
+    if (Array.isArray(reg.games)) {
+      for (const g of reg.games) {
+        if (g && g.key && g.id) {
+          GAME_KEY_TO_ID[g.key] = g.id;
+          GAME_ID_TO_KEY[g.id] = g.key;
+          GAME_ID_TO_KEY[g.key] = g.key;
+        }
+      }
+    }
+    if (Array.isArray(reg.pulse_subtabs) && reg.pulse_subtabs.length > 0) {
+      PULSE_SUBTABS = reg.pulse_subtabs.map((t) => ({
+        id: String(t.id),
+        label: String(t.label || t.id.toUpperCase()),
+      }));
+    }
+  }
+
+  async function fetchRegistry() {
+    const cached = storageGet(CACHE_PREFIX + "registry", null);
+    if (cached && cached.data) applyRegistryPayload(cached.data);
+    if (navigator.onLine === false) return;
+    try {
+      const res = await fetch("/admin/api/views/registry", { credentials: "same-origin" });
+      if (!res.ok) return;
+      const reg = await res.json();
+      applyRegistryPayload(reg);
+      storageSet(CACHE_PREFIX + "registry", { fetchedAt: Date.now(), data: reg });
+      if (state.tab === "pulse") renderTabIfSafe("pulse");
+    } catch {
+      // Optional registry enhancement
+    }
+  }
+
+  async function fetchGameShardIfNeeded(gameKey, { force = false } = {}) {
+    if (!gameKey || gameKey === "studio" || navigator.onLine === false) return;
+    if (!force && state.views.pulse?.games?.[gameKey]?.wbs) return;
+    try {
+      const res = await fetch(`/admin/api/games/${encodeURIComponent(gameKey)}`, { credentials: "same-origin" });
+      if (!res.ok) return;
+      const gDoc = await res.json();
+      if (!state.views.pulse) state.views.pulse = { games: {} };
+      if (!state.views.pulse.games) state.views.pulse.games = {};
+      state.views.pulse.games[gameKey] = gDoc;
+      if (state.tab === "pulse" && state.pulseSubTab === gameKey) {
+        renderTabIfSafe("pulse");
+      }
+    } catch {
+      // Fallback to pulse.json games map
+    }
+  }
+
   async function fetchView(tabName, { forceNetwork = false } = {}) {
     if (!TABS.includes(tabName)) return;
     const meta = state.viewMeta[tabName] || { etag: null, fetchedAt: 0 };
@@ -717,10 +785,15 @@
     }
 
     try {
-      const res = await fetch(`/admin/api/views/${tabName}`, {
+      let apiView = tabName === "pulse" ? "pulse_studio" : tabName;
+      let res = await fetch(`/admin/api/views/${apiView}`, {
         credentials: "same-origin",
         headers,
       });
+      if (tabName === "pulse" && res.status === 404) {
+        apiView = "pulse";
+        res = await fetch("/admin/api/views/pulse", { credentials: "same-origin", headers });
+      }
 
       if (res.status === 401) {
         window.location.href = "/admin/login";
@@ -755,6 +828,12 @@
         throw new Error(`HTTP ${res.status}`);
       }
 
+      if (tabName === "pulse" && data && !data.games) {
+        data.games = (state.views.pulse && state.views.pulse.games) || {};
+        if (state.pulseSubTab && state.pulseSubTab !== "studio") {
+          void fetchGameShardIfNeeded(state.pulseSubTab, { force: true });
+        }
+      }
       const prevJson = state.views[tabName] ? JSON.stringify(state.views[tabName]) : "";
       const nextJson = JSON.stringify(data);
       const changed = prevJson !== nextJson;
@@ -2329,17 +2408,29 @@
     const showLater = state.expandedHorizons.has("later");
     const showBlocked = state.expandedHorizons.has("blocked");
 
+    const focusGame = (state.registry && state.registry.active_focus_game) || {};
+    const focusPrice = (focusGame.pricing && focusGame.pricing.display_price) || "";
+    const focusTitle = northStar.game || focusGame.display_title || "Active Launch Focus";
+    const focusBadge = view.active_ship_focus_label || (focusGame.milestones && focusGame.milestones.focus_badge) || String(view.active_ship_focus || "T1").toUpperCase();
+    const appIdStr = northStar.steam_app_id
+      ? ` · App ${northStar.steam_app_id}${northStar.steam_demo_app_id ? ` + Demo ${northStar.steam_demo_app_id}` : ""}`
+      : "";
+    const regGames = (state.registry && Array.isArray(state.registry.games) && state.registry.games.length)
+      ? state.registry.games
+      : PULSE_SUBTABS.filter((s) => s.id !== "studio").map((s) => ({ key: s.id, id: GAME_KEY_TO_ID[s.id] || s.id, display_title: s.label }));
+
     return `
       <div class="card card-lantern">
         <div class="north-star-top">
           <div>
             <div class="pill-row">
-              <span class="pill pill-green">🎯 Active Focus: T1 · Jan 7</span>
-              <span class="pill pill-amber">Game 1 Launch North Star</span>
+              <span class="pill pill-green">🎯 Active Focus: ${esc(focusBadge)}</span>
+              <span class="pill pill-amber">${esc(focusTitle)} North Star</span>
               <span class="pill pill-amber">${esc(northStar.verdict || "Computed Health")}</span>
+              <button type="button" class="pill pill-blue horizon-pill-btn" id="toggle-scope-composer-btn">＋ Drop Scope Doc</button>
             </div>
-            <h2 class="card-title" style="margin-top:8px;">Game 1 Steam Launch ($8.88)</h2>
-            <div class="small muted">${esc(northStar.display_date || "Jan 7, 2027 · 1:00 PM ET")} · App 5863210 + Demo 5872470</div>
+            <h2 class="card-title" style="margin-top:8px;">${esc(focusTitle)} Launch${focusPrice ? ` (${esc(focusPrice)})` : ""}</h2>
+            <div class="small muted">${esc(northStar.display_date || "Milestone Target")}${esc(appIdStr)}</div>
           </div>
           <div class="countdown-box">
             <div class="small muted">Launch Countdown</div>
@@ -2347,6 +2438,22 @@
             <div class="small muted">Lock: ${esc(formatCountdown(northStar.coming_soon_lock_utc || COMING_SOON_UTC))}</div>
           </div>
         </div>
+        ${state.showScopeComposer ? `
+          <form id="scope-composer-form" style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.12);display:grid;gap:8px;">
+            <div class="small muted">Drop a game or feature scope doc — the studio compiler automatically builds the multi-wave WBS DAG, stage chains, RC Build, and Storefront Pack.</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <select id="scope-composer-game" class="input" style="max-width:220px;">
+                ${regGames.map((g) => `<option value="${esc(g.key)}" ${g.key === (view.active_ship_focus || "t1") ? "selected" : ""}>${esc((g.key || "").toUpperCase())} · ${esc(g.display_title || g.title || g.key)}</option>`).join("")}
+              </select>
+              <input id="scope-composer-title" class="input" type="text" placeholder="Scope title (e.g. T5 Act 1 Vertical Slice)" style="flex:1;min-width:200px;" value="${esc(getDraft("scope-composer-title"))}" data-draft-id="scope-composer-title" />
+            </div>
+            <textarea id="scope-composer-markdown" class="input" rows="6" placeholder="Paste scope markdown or bulleted workstreams here..." data-draft-id="scope-composer-md">${esc(getDraft("scope-composer-md"))}</textarea>
+            <div style="display:flex;gap:8px;justify-content:flex-end;">
+              <button type="button" class="btn btn-ghost" id="cancel-scope-composer-btn">Cancel</button>
+              <button type="submit" class="btn btn-primary">Compile &amp; Queue Scope</button>
+            </div>
+          </form>
+        ` : ""}
       </div>
 
       ${renderLivePipelineCardHtml(view.live_pipeline, "studio")}
@@ -5858,11 +5965,22 @@
       }
 
       // Pulse sub-tabs & deep-link actions
+      if (ev.target.closest("#toggle-scope-composer-btn")) {
+        state.showScopeComposer = !state.showScopeComposer;
+        renderPulse();
+        return;
+      }
+      if (ev.target.closest("#cancel-scope-composer-btn")) {
+        state.showScopeComposer = false;
+        renderPulse();
+        return;
+      }
       const pulseSubBtn = ev.target.closest("[data-pulse-subtab]");
       if (pulseSubBtn) {
         const sub = pulseSubBtn.dataset.pulseSubtab;
         if (PULSE_SUBTABS.some((s) => s.id === sub)) {
           state.pulseSubTab = sub;
+          if (sub !== "studio") void fetchGameShardIfNeeded(sub);
           renderPulse();
           window.scrollTo({ top: 0, behavior: "smooth" });
         }
@@ -6792,6 +6910,30 @@
         void submitPromise;
         return;
       }
+      if (ev.target && ev.target.id === "scope-composer-form") {
+        ev.preventDefault();
+        const gSel = $("#scope-composer-game");
+        const tInp = $("#scope-composer-title");
+        const mdInp = $("#scope-composer-markdown");
+        const game = gSel ? gSel.value : "t1";
+        const title = (tInp ? tInp.value : "").trim() || `${game.toUpperCase()} Scope Specification`;
+        const markdown = (mdInp ? mdInp.value : "").trim();
+        if (!markdown) {
+          showToast("Paste scope markdown first");
+          if (mdInp) mdInp.focus();
+          return;
+        }
+        state.showScopeComposer = false;
+        setDraft("scope-composer-title", "");
+        submitCommand({
+          type: "SUBMIT_SPEC",
+          target_id: game,
+          target_version: "v1",
+          payload: { game, title, markdown, compile_game: true },
+          clearDraftId: "scope-composer-md",
+        });
+        return;
+      }
       if (ev.target && ev.target.id === "pin-priority-form") {
         ev.preventDefault();
         const input = $("#pin-priority-input");
@@ -6956,7 +7098,8 @@
     updateNavBadges();
     registerServiceWorker();
 
-    // Background SWR hydration for remaining tabs & commands
+    // Background SWR hydration for registry, remaining tabs & commands
+    fetchRegistry();
     fetchServerCommands();
     for (const t of TABS) {
       if (t !== initialTab) fetchView(t);
