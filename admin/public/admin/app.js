@@ -407,11 +407,17 @@
     );
   }
 
-  function getLatestCommandFor(targetId, allowedTypes = null) {
+  function getLatestCommandFor(targetIdOrIds, allowedTypes = null) {
+    const targets = Array.isArray(targetIdOrIds)
+      ? new Set(targetIdOrIds.map((x) => String(x || "").trim()).filter(Boolean))
+      : targetIdOrIds instanceof Set
+      ? targetIdOrIds
+      : new Set([String(targetIdOrIds || "").trim()].filter(Boolean));
+    if (targets.size === 0) return null;
     const all = getAllCommandsChronological();
     let match = null;
     for (const cmd of all) {
-      if (cmd.target_id !== targetId) continue;
+      if (!targets.has(cmd.target_id)) continue;
       if (allowedTypes && !allowedTypes.has(cmd.type)) continue;
       match = cmd;
     }
@@ -949,8 +955,15 @@
     const raw = (view && (view.items || view.deck || view.cards)) || [];
     return raw.map((it) => {
       const targetId = String(it.target_id || it.id || "");
-      const latestCmd = getLatestCommandFor(
+      const candidateTargets = [
         targetId,
+        String(it.id || ""),
+        ...(String(it.target_type || "").toLowerCase() === "devblog" || String(it.category || "").toLowerCase().includes("devblog")
+          ? [String(it.asset_id || ""), String(it.slug || "")]
+          : []),
+      ].filter(Boolean);
+      const latestCmd = getLatestCommandFor(
+        candidateTargets,
         new Set(["APPROVE", "APPROVE_GATE", "REQUEST_CHANGES", "COMMENT"])
       );
       let status = String(it.status || "unreviewed").toLowerCase();
@@ -962,8 +975,14 @@
         const resubTs = String(it.resubmitted_at || "");
         const cmdVhash = String(latestCmd.payload?.version_hash || latestCmd.target_version || "");
         const curVhash = String(it.version_hash || "");
+        const knownHashes = new Set(
+          [
+            curVhash,
+            ...(Array.isArray(it.attachments) ? it.attachments.map((a) => String((a && a.version_hash) || "")) : []),
+          ].filter(Boolean)
+        );
         const hashAdvanced =
-          Boolean(curVhash && cmdVhash && cmdVhash !== "v1" && cmdVhash !== curVhash) &&
+          Boolean(knownHashes.size && cmdVhash && cmdVhash !== "v1" && !knownHashes.has(cmdVhash)) &&
           latestCmd.sync_state !== "saving";
         const isResubmitted =
           (latestCmd.type === "REQUEST_CHANGES" || latestCmd.type === "COMMENT") &&
@@ -1371,10 +1390,12 @@
           state.views.socials.devblogs)) ||
       [];
     const art = articles.find(
-      (a) => (explicitId && String(a.id) === String(explicitId)) || sanitizeSlug(a.slug || a.id) === clean
+      (a) =>
+        (explicitId && (String(a.review_id || "") === String(explicitId) || String(a.id || "") === String(explicitId))) ||
+        sanitizeSlug(a.slug || a.id) === clean
     );
     openReaderModal({
-      targetId: (art && art.id) || explicitId || clean,
+      targetId: (art && (art.review_id || art.id)) || explicitId || clean,
       targetType: "devblog",
       slug: clean,
       apiBase: "/admin/api/devlogs",
@@ -1415,6 +1436,7 @@
         generationContext: String(item.generation_context || ""),
         resubmittedAt: String(item.resubmitted_at || ""),
         versionHash: String(item.version_hash || ""),
+        cardVersionHash: String(item.version_hash || ""),
         fullUrl: item.full_url || item.thumb_url || "",
         thumbUrl: item.thumb_url || "",
         videoUrl: item.video_url || "",
@@ -1612,24 +1634,18 @@
       const decId = params.get("decision");
       const inspectId = params.get("inspect");
       const itemId = params.get("item") || params.get("id") || inspectId;
-      const filter = params.get("filter");
-      if (filter) state.reviewFilter = filter;
-      else if (decId) state.reviewFilter = "decisions";
-      else if (itemId) {
-        const items = state.views.review ? normalizeReviewItems(state.views.review) : [];
-        const found = items.find((i) => i.target_id === itemId || i.id === itemId || i.asset_id === itemId);
-        state.reviewFilter = found && !found.isPending ? "all" : "needs_review";
-      }
+      state.reviewFilter = "needs_review";
       if (decId) {
         state.pendingScrollSelector = `[data-decision-card="${CSS.escape(decId)}"]`;
       } else if (itemId) {
-        state.pendingScrollSelector = `[data-review-card="${CSS.escape(itemId)}"]`;
+        const items = state.views.review ? normalizeReviewItems(state.views.review) : [];
+        const found = items.find((i) => i.target_id === itemId || i.id === itemId || i.asset_id === itemId || i.work_item_id === itemId);
+        state.pendingScrollSelector = `[data-review-card="${CSS.escape(found ? found.target_id : itemId)}"]`;
         state.pendingNavigationAction = {
           tab: "review",
           type: "review_item",
-          id: itemId,
+          id: found ? found.target_id : itemId,
           inspect: Boolean(inspectId),
-          explicitFilter: Boolean(filter),
         };
       }
       setActiveTab("review");
@@ -4278,19 +4294,29 @@
         ${articles
           .map((art) => {
             const slug = sanitizeSlug(art.slug || art.id);
-            const latest = getLatestCommandFor(String(art.id || slug), new Set(["APPROVE", "REQUEST_CHANGES", "COMMENT"]));
+            const canonicalDevblogId = String(art.review_id || art.id || slug);
+            const latest = getLatestCommandFor(
+              [art.review_id, art.id, slug].filter(Boolean),
+              new Set(["APPROVE", "APPROVE_GATE", "REQUEST_CHANGES", "COMMENT"])
+            );
+            const effSt = latest
+              ? latest.type === "APPROVE" || latest.type === "APPROVE_GATE"
+                ? "approved"
+                : "needs_edit"
+              : String(art.status || "").toLowerCase();
             const isWinA = String(art.window_group || art.release_window || "").toLowerCase().includes("window a");
+            const hasDraft = Boolean(art.has_draft || art.draft_api_slug);
             return `
               <div class="devblog-card">
                 <div class="pill-row">
                   <span class="pill ${isWinA ? "pill-blue" : "pill-violet"}">${esc(art.window_group || art.release_window || "Devblog")}</span>
-                  <span class="pill ${art.has_draft ? "pill-green" : "pill-muted"}">${art.has_draft ? "Draft Ready" : "Brief Only"}</span>
+                  <span class="pill ${effSt === "approved" ? "pill-green" : effSt === "needs_edit" || effSt === "needs_changes" ? "pill-red" : hasDraft ? "pill-amber" : "pill-muted"}">${effSt === "approved" ? "Approved" : effSt === "needs_edit" || effSt === "needs_changes" ? "Changes Requested" : hasDraft ? "Draft Ready" : "Brief Only"}</span>
                   ${latest ? renderSyncStatusBadge(latest.sync_state) : ""}
                 </div>
                 <h3 class="card-title">#${esc(art.order || "")} ${esc(art.title)}</h3>
-                <div class="small muted">${esc(art.game_scope || "")} · ${esc((art.platforms || []).join(", "))}</div>
+                <div class="small muted">${esc(art.game_scope || "Studio")} · ${esc((art.platforms || art.targets || []).join(", "))}</div>
                 <div class="btn-row">
-                  <button type="button" class="btn btn-amber" data-open-devblog="${esc(slug)}" data-devblog-id="${esc(art.id || slug)}">
+                  <button type="button" class="btn btn-amber" data-open-devblog="${esc(slug)}" data-devblog-id="${esc(canonicalDevblogId)}">
                     Read Full Article
                   </button>
                 </div>
@@ -4424,19 +4450,28 @@
       return true;
     });
 
-    const groups = Array.isArray(view.areas) && view.areas.length
-      ? view.areas.map((a, idx) => ({
+    const rawAreas =
+      Array.isArray(view.areas) && view.areas.length
+        ? view.areas
+        : Array.isArray(view.groups) && view.groups.length
+        ? view.groups
+        : null;
+    const qaVoteRank = (st) => (st === "needs_edit" || st === "rejected" ? 0 : st === "unreviewed" ? 1 : 2);
+    const groups = rawAreas
+      ? rawAreas.map((a, idx) => ({
           id: a.id || `area-${idx}`,
           title: a.title || a.name || `Area ${idx + 1}`,
-          items: (a.items || []).map((it) => {
-            const latest = getLatestCommandFor(String(it.id), new Set(["QA_VOTE"]));
-            return {
-              ...it,
-              status: latest ? String(latest.payload?.vote || "valid") : String(it.status || "unreviewed"),
-              note: latest && latest.payload?.note ? String(latest.payload.note) : String(it.note || ""),
-              sync_state: latest ? latest.sync_state : null,
-            };
-          }),
+          items: (a.items || [])
+            .map((it) => {
+              const latest = getLatestCommandFor(String(it.id), new Set(["QA_VOTE"]));
+              return {
+                ...it,
+                status: latest ? String(latest.payload?.vote || "valid") : String(it.status || "unreviewed"),
+                note: latest && latest.payload?.note ? String(latest.payload.note) : String(it.note || ""),
+                sync_state: latest ? latest.sync_state : null,
+              };
+            })
+            .sort((x, y) => qaVoteRank(x.status) - qaVoteRank(y.status)),
         }))
       : groupQaItems(view.items || []);
 
@@ -4634,7 +4669,7 @@
                                   </div>
                                 </div>
                                 <strong style="font-size:14px;">${esc(it.title)}</strong>
-                                <div class="small muted">${esc(it.description || "")}</div>
+                                <div class="small muted">${esc(it.description || it.summary || "")}</div>
                                 ${it.note ? `<div class="small" style="color:var(--amber-bright);">Note: ${esc(it.note)}</div>` : ""}
                                 <div class="btn-row-3">
                                   <button type="button" class="btn btn-sm btn-green" data-qa-vote="${esc(it.id)}" data-vote="valid">Valid</button>
@@ -5642,6 +5677,7 @@
     generationContext = "",
     resubmittedAt = "",
     versionHash = "",
+    cardVersionHash = "",
     fullUrl = "",
     thumbUrl = "",
     videoUrl = "",
@@ -5671,6 +5707,7 @@
       generationContext,
       resubmittedAt,
       versionHash,
+      cardVersionHash: cardVersionHash || versionHash,
       videoUrl,
       spoilerClass,
       basePins: Array.isArray(basePins) ? basePins : [],
@@ -6559,6 +6596,7 @@
             generationContext: String(item.generation_context || ""),
             resubmittedAt: String(item.resubmitted_at || ""),
             versionHash: String(att.version_hash || item.version_hash || ""),
+            cardVersionHash: String(item.version_hash || att.version_hash || ""),
             fullUrl: att.full_url || att.thumb_url || "",
             thumbUrl: att.thumb_url || "",
             videoUrl: att.video_url || "",
@@ -7154,7 +7192,7 @@
       }
       if (ev.target.closest("#lightbox-approve-btn") && state.modal?.kind === "lightbox") {
         const tid = state.modal.targetId;
-        const vHash = state.modal.versionHash || "v1";
+        const vHash = state.modal.cardVersionHash || state.modal.versionHash || "v1";
         const tType = state.modal.targetType;
         if (!state.modal.returnToCast) closeModal();
         submitCommand({
@@ -7173,7 +7211,7 @@
       if (ev.target.closest("#lightbox-approve-note-btn") && state.modal?.kind === "lightbox") {
         const ta = $("#lightbox-feedback-input");
         const tid = state.modal.targetId;
-        const vHash = state.modal.versionHash || "v1";
+        const vHash = state.modal.cardVersionHash || state.modal.versionHash || "v1";
         const tType = state.modal.targetType;
         const note = (ta ? ta.value : getDraft(tid)).trim();
         state.modal.feedbackOpen = false;
@@ -7190,7 +7228,7 @@
       if (ev.target.closest("#lightbox-send-back-btn") && state.modal?.kind === "lightbox") {
         const ta = $("#lightbox-feedback-input");
         const tid = state.modal.targetId;
-        const vHash = state.modal.versionHash || "v1";
+        const vHash = state.modal.cardVersionHash || state.modal.versionHash || "v1";
         const tType = state.modal.targetType;
         const note = (ta ? ta.value : getDraft(tid)).trim();
         if (!note) {
