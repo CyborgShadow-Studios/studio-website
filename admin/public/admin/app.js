@@ -567,6 +567,12 @@
 
     if (cmd.sync_state === "synced") {
       showToast("Synced to studio");
+      setTimeout(() => {
+        void fetchView(state.tab, { forceNetwork: true });
+      }, 350);
+      setTimeout(() => {
+        void fetchView(state.tab, { forceNetwork: true });
+      }, 6500);
     } else if (cmd.sync_state === "device") {
       showToast("Saved on Device (tap Retry Sync when ready)");
     } else {
@@ -772,7 +778,10 @@
     if (!gameKey || gameKey === "studio" || navigator.onLine === false) return;
     if (!force && state.views.pulse?.games?.[gameKey]?.wbs) return;
     try {
-      const res = await fetch(`/admin/api/games/${encodeURIComponent(gameKey)}`, { credentials: "same-origin" });
+      const res = await fetch(`/admin/api/games/${encodeURIComponent(gameKey)}`, {
+        credentials: "same-origin",
+        cache: "no-store",
+      });
       if (!res.ok) return;
       const gDoc = await res.json();
       if (!state.views.pulse) state.views.pulse = { games: {} };
@@ -798,11 +807,12 @@
       let apiView = tabName === "pulse" ? "pulse_studio" : tabName;
       let res = await fetch(`/admin/api/views/${apiView}`, {
         credentials: "same-origin",
+        cache: "no-store",
         headers,
       });
       if (tabName === "pulse" && res.status === 404) {
         apiView = "pulse";
-        res = await fetch("/admin/api/views/pulse", { credentials: "same-origin", headers });
+        res = await fetch("/admin/api/views/pulse", { credentials: "same-origin", cache: "no-store", headers });
       }
 
       if (res.status === 401) {
@@ -2169,10 +2179,19 @@
     const gameCode = item.game_code ? `<span class="pill pill-blue mono">${esc(item.game_code)}</span>` : "";
     const wbsPill = item.wbs ? `<span class="pill pill-muted mono">${esc(item.wbs)}</span>` : "";
     const daysBadge = item.days_waiting != null ? `<span class="pill pill-violet">${esc(item.days_waiting)}d waiting</span>` : "";
+    const stLower = String(item.status || "").toLowerCase();
+    const isRowBlocked = Boolean(item.is_blocked);
+    const liveStatusPill =
+      stLower === "in_progress"
+        ? `<span class="pill pill-green mono">🟢 Running</span>`
+        : stLower === "todo" && !isRowBlocked && item.owner !== "brandon" && item.owner !== "external"
+        ? `<span class="pill pill-blue mono">⏭️ Queued Next</span>`
+        : "";
     const ctaText = `${esc(item.action_label || "Open")} ${isExt ? "↗" : "›"}`;
     const inner = `
       <div class="action-row-main">
         <div class="pill-row">
+          ${liveStatusPill}
           ${gameCode}
           ${wbsPill}
           ${prio}
@@ -2547,7 +2566,7 @@
           <div class="metric-card">
             <div class="small muted">Retro Velocity</div>
             <div class="metric-num mono">${esc(vel.done || 0)}/${esc(vel.total_items || 0)}</div>
-            <div class="small muted">${esc(vel.completion_pct ?? 0)}% pts · ${esc(daily.used_today || 0)}/${esc(daily.cap || 25)} today</div>
+            <div class="small muted">${esc(vel.completion_pct ?? 0)}% pts · ${Number(daily.cap || 0) > 0 ? `${esc(daily.used_today || 0)}/${esc(daily.cap)} today` : `${esc(daily.used_today || 0)} runs today`}</div>
           </div>
           <div class="metric-card">
             <div class="small muted">Rework &amp; Pillars</div>
@@ -2629,7 +2648,12 @@
     const channels = rollup.channels || [];
     const prds = view.prds || [];
     const commits = view.since_last_visit || [];
-    const visibleAi = state.showAllAiStudio ? aiStudio : aiStudio.slice(0, 6);
+    const aiActiveReady = aiStudio.filter((x) => !x.is_blocked);
+    const aiWaitingUpstream = aiStudio.filter((x) => Boolean(x.is_blocked));
+    const aiRunningCount = aiActiveReady.filter((x) => String(x.status || "").toLowerCase() === "in_progress").length;
+    const pausedAiCount = Number(studio.paused_ai_studio_count || 0);
+    const showAiBlocked = state.expandedHorizons.has("ai_blocked");
+    const visibleAi = state.showAllAiStudio ? aiActiveReady : aiActiveReady.slice(0, 10);
 
     const latestPin = getLatestCommandByType("PIN_PRIORITY");
     const serverPin = view.pinned_priority || null;
@@ -2754,15 +2778,33 @@
       <div class="swimlane swimlane-ai">
         <div class="list-item-row">
           <div>
-            <h2 class="card-title" style="color:#8ec5ff;">AI Studio Active &amp; Queued</h2>
-            <div class="small muted">Open P0/P1/P2 studio tasks backed by prd_work_items.json</div>
+            <h2 class="card-title" style="color:#8ec5ff;">AI Studio Active &amp; Queued (${aiActiveReady.length})</h2>
+            <div class="small muted">Active focus games · ${aiRunningCount} running now · ${Math.max(0, aiActiveReady.length - aiRunningCount)} unblocked ready${pausedAiCount ? ` · (${pausedAiCount} hidden in paused games)` : ""}</div>
           </div>
-          <span class="pill pill-blue mono">${aiStudio.length}</span>
+          <div class="pill-row">
+            <span class="pill pill-green mono">🟢 ${aiRunningCount} Running</span>
+            <span class="pill pill-blue mono">⏭️ ${Math.max(0, aiActiveReady.length - aiRunningCount)} Ready</span>
+            ${aiWaitingUpstream.length ? `<button type="button" class="pill pill-muted horizon-pill-btn ${showAiBlocked ? "is-active" : ""}" data-toggle-horizon="ai_blocked">⏳ Downstream (${aiWaitingUpstream.length})</button>` : ""}
+          </div>
         </div>
         <div class="list-stack">
-          ${visibleAi.length ? visibleAi.map(renderActionRowHtml).join("") : `<div class="small muted">No open AI Studio items.</div>`}
+          ${visibleAi.length ? visibleAi.map(renderActionRowHtml).join("") : `<div class="small muted">No unblocked AI Studio items right now.</div>`}
         </div>
-        ${aiStudio.length > 6 ? `<button type="button" class="btn btn-sm btn-ghost" id="toggle-ai-studio-btn">${state.showAllAiStudio ? "Show Top 6" : `Show All ${aiStudio.length} AI Tasks`}</button>` : ""}
+        ${aiActiveReady.length > 10 ? `<button type="button" class="btn btn-sm btn-ghost" id="toggle-ai-studio-btn">${state.showAllAiStudio ? "Show Top 10" : `Show All ${aiActiveReady.length} Ready AI Tasks`}</button>` : ""}
+        ${aiWaitingUpstream.length ? `
+          <div class="horizon-trays-bar" style="margin-top:8px;">
+            <button type="button" class="horizon-tray-btn ${showAiBlocked ? "is-active" : ""}" data-toggle-horizon="ai_blocked">
+              <span>⏳ Downstream Waiting on Active Upstream (${aiWaitingUpstream.length})</span>
+              <span>${showAiBlocked ? "▾" : "▸"}</span>
+            </button>
+          </div>
+          ${showAiBlocked ? `
+            <div class="horizon-tray-panel">
+              <div class="small" style="color:#ff9c9c;font-weight:700;">Downstream Items Auto-Unblocking Next (${aiWaitingUpstream.length})</div>
+              <div class="list-stack">${aiWaitingUpstream.map(renderActionRowHtml).join("")}</div>
+            </div>
+          ` : ""}
+        ` : ""}
       </div>
 
       <div class="swimlane swimlane-ext">
@@ -7676,12 +7718,25 @@
       if (t !== initialTab) fetchView(t);
     }
 
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && navigator.onLine !== false) {
+        void fetchView(state.tab);
+        void fetchServerCommands();
+        if (state.tab === "pulse" && state.pulseSubTab && state.pulseSubTab !== "studio") {
+          void fetchGameShardIfNeeded(state.pulseSubTab, { force: true });
+        }
+      }
+    });
+
     setInterval(() => {
       updateFreshnessPill();
       if (document.visibilityState === "visible" && navigator.onLine !== false) {
-        fetchView(state.tab);
+        void fetchView(state.tab);
+        if (state.tab === "pulse" && state.pulseSubTab && state.pulseSubTab !== "studio") {
+          void fetchGameShardIfNeeded(state.pulseSubTab, { force: true });
+        }
       }
-    }, 60_000);
+    }, 15_000);
   }
 
   if (document.readyState === "loading") {
