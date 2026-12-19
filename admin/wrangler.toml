@@ -26,3 +26,21 @@ GITHUB_CLIENT_ID = "Ov23lia0zJ5POSoP1miu"
 #   GITHUB_CLIENT_SECRET  the OAuth app's client secret
 #   SESSION_SECRET        optional, 32+ random bytes; defaults to a key derived from GITHUB_CLIENT_SECRET
 #   DATA_TOKEN            fine-grained PAT, read-only Contents on CyborgShadow-Studios/studio-portal-data
+
+# --- Cloudflare Control Plane Bindings (Managed by provision_cloudflare.py) ---
+[[d1_databases]]
+binding = "DB"
+database_name = "cyborgshadow-portal-db"
+database_id = "6fccaa86-1abc-41ad-a17b-9cb22f43e3da"
+migrations_dir = "migrations"
+
+[[queues.producers]]
+binding = "JOBS_QUEUE"
+queue = "cyborgshadow-portal-jobs"
+
+[[queues.consumers]]
+queue = "cyborgshadow-portal-jobs"
+max_batch_size = 25
+max_batch_timeout = 2
+max_retries = 5
+dead_letter_queue = "cyborgshadow-portal-dlq"
