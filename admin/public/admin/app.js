@@ -918,9 +918,12 @@
         target_id: targetId,
         target_type: it.target_type || "asset",
         title: String(it.title || targetId),
-        subtitle: String(it.subtitle || ""),
+        subtitle: String(it.subtitle || it.summary || ""),
         category: String(it.category || "Review"),
-        provenance: String(it.provenance || it.game || it.source || "Studio"),
+        provenance:
+          it.provenance && typeof it.provenance === "object"
+            ? String(it.game || it.provenance.source || "Studio")
+            : String(it.provenance || it.game || it.source || "Studio"),
         spoiler_class: String(
           it.spoiler_class || (it.is_spoiler ? "Internal" : "Window A")
         ),
@@ -928,7 +931,7 @@
         thumb_url: String(it.thumb_url || it.thumb || ""),
         full_url: String(it.full_url || it.thumb_url || it.thumb || ""),
         pins: Array.isArray(it.pins) ? it.pins : [],
-        slug: sanitizeSlug(it.slug || (targetLow === "devblog" ? targetId : "")),
+        slug: sanitizeSlug(it.slug || it.devblog_slug || it.draft_api_slug || (targetLow === "devblog" ? targetId : "")),
         status,
         note,
         sync_state: syncState,
@@ -1252,9 +1255,10 @@
 
   function inspectReviewItemById(rawId) {
     if (!rawId || !state.views.review) return false;
-    const item = normalizeReviewItems(state.views.review).find(
-      (i) => i.target_id === rawId || i.id === rawId || i.asset_id === rawId
-    );
+    const norm = normalizeReviewItems(state.views.review);
+    const item =
+      norm.find((i) => i.id === rawId) ||
+      norm.find((i) => i.target_id === rawId || i.asset_id === rawId);
     if (!item) return false;
     if (item.target_type === "devblog" || item.bucket === "devblogs") {
       openReaderModal({
@@ -3218,10 +3222,10 @@
         } style="width:100%;border-radius:10px;background:#000;max-height:360px;"><source src="${esc(item.video_url)}" type="video/mp4"></video>`
       : item.thumb_url
       ? `<div class="review-thumb-wrap">
-           <img class="review-thumb" src="${esc(item.thumb_url)}" alt="${esc(item.title)}" loading="lazy" data-inspect-review="${esc(item.target_id)}" />
+           <img class="review-thumb" src="${esc(item.thumb_url)}" alt="${esc(item.title)}" loading="lazy" data-inspect-review="${esc(item.id)}" />
          </div>`
       : `<div class="review-thumb-wrap">
-           <div class="review-thumb-fallback" data-inspect-review="${esc(item.target_id)}">
+           <div class="review-thumb-fallback" data-inspect-review="${esc(item.id)}">
              <span class="pill pill-amber">${esc(item.category)}</span>
              <strong style="color:var(--text);font-size:15px;">${esc(item.title)}</strong>
              <span class="small muted">Tap Inspect to open full view</span>
@@ -3245,7 +3249,7 @@
             ${item.note ? `<div class="small" style="color:var(--amber-bright);margin-top:4px;">Note: ${esc(item.note)}</div>` : ""}
           </div>
           <div class="btn-row-3">
-            <button type="button" class="btn btn-sm" data-inspect-review="${esc(item.target_id)}">${item.video_url ? "📌 Inspect" : "Inspect"}</button>
+            <button type="button" class="btn btn-sm" data-inspect-review="${esc(item.id)}">${item.video_url ? "📌 Inspect" : "Inspect"}</button>
             <button type="button" class="btn btn-sm btn-green" data-approve-review="${esc(item.target_id)}">Approve</button>
             <button type="button" class="btn btn-sm ${isFeedbackOpen ? "btn-amber" : ""}" data-toggle-feedback="${esc(item.target_id)}">Feedback</button>
           </div>
