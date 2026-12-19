@@ -4,9 +4,9 @@
  * - Pass-through for POST/commands and auth routes
  */
 
-const SHELL_CACHE = "cs-dir-shell-v16";
-const THUMBS_CACHE = "cs-dir-thumbs-v16";
-const VIEWS_CACHE = "cs-dir-views-v16";
+const SHELL_CACHE = "cs-dir-shell-v17";
+const THUMBS_CACHE = "cs-dir-thumbs-v17";
+const VIEWS_CACHE = "cs-dir-views-v17";
 
 const SHELL_URLS = [
   "/admin/",

@@ -884,6 +884,9 @@
           syncState = latestCmd.sync_state;
           if (latestCmd.type === "APPROVE" || latestCmd.type === "APPROVE_GATE") {
             status = "approved";
+            if (latestCmd.payload && latestCmd.payload.note) {
+              note = String(latestCmd.payload.note);
+            }
           } else if (latestCmd.type === "REQUEST_CHANGES" || latestCmd.type === "COMMENT") {
             status = "needs_edit";
             if (latestCmd.payload && latestCmd.payload.note) {
@@ -3283,8 +3286,9 @@
             isFeedbackOpen
               ? `
               <div class="feedback-drawer">
-                <textarea placeholder="Write clear revision notes (auto-saved)…" data-draft-id="${esc(item.target_id)}">${esc(draftText)}</textarea>
+                <textarea placeholder="Write direction / approval notes or revision feedback (auto-saved)…" data-draft-id="${esc(item.target_id)}">${esc(draftText)}</textarea>
                 <div class="btn-row">
+                  <button type="button" class="btn btn-sm btn-green" style="flex:1;" data-approve-with-note="${esc(item.target_id)}">Approve w/ Note</button>
                   <button type="button" class="btn btn-sm btn-red" style="flex:1;" data-send-back="${esc(item.target_id)}">Send Back</button>
                 </div>
               </div>
@@ -5425,8 +5429,11 @@
       ${
         feedbackOpen
           ? `<div class="feedback-drawer">
-               <textarea id="lightbox-feedback-input" placeholder="Describe what needs adjustment (auto-saved)…" data-draft-id="${esc(targetId)}">${esc(draft)}</textarea>
-               <button type="button" class="btn btn-red" id="lightbox-send-back-btn">Send Back Changes</button>
+               <textarea id="lightbox-feedback-input" placeholder="Write rollout direction for approval or describe what needs adjustment (auto-saved)…" data-draft-id="${esc(targetId)}">${esc(draft)}</textarea>
+               <div class="btn-row">
+                 <button type="button" class="btn btn-green" style="flex:1;" id="lightbox-approve-note-btn">Approve w/ Note</button>
+                 <button type="button" class="btn btn-red" style="flex:1;" id="lightbox-send-back-btn">Send Back</button>
+               </div>
              </div>`
           : ""
       }
@@ -5627,8 +5634,11 @@
       fbWrap.innerHTML = feedbackOpen
         ? `<div class="feedback-drawer">
              <strong class="small">Request Edit Notes (auto-saved)</strong>
-             <textarea id="reader-feedback-input" placeholder="Tell the copywriter what to adjust…" data-draft-id="${esc(targetId)}">${esc(draft)}</textarea>
-             <button type="button" class="btn btn-red" id="reader-send-edit-btn">Send Edit Request</button>
+             <textarea id="reader-feedback-input" placeholder="Add approval direction or tell the copywriter what to adjust…" data-draft-id="${esc(targetId)}">${esc(draft)}</textarea>
+             <div class="btn-row">
+               <button type="button" class="btn btn-green" style="flex:1;" id="reader-approve-note-btn">Approve w/ Note</button>
+               <button type="button" class="btn btn-red" style="flex:1;" id="reader-send-edit-btn">Send Edit Request</button>
+             </div>
            </div>`
         : "";
     }
@@ -6046,6 +6056,23 @@
       const inspectRev = ev.target.closest("[data-inspect-review]");
       if (inspectRev) {
         inspectReviewItemById(inspectRev.dataset.inspectReview);
+        return;
+      }
+
+      const approveWithNoteBtn = ev.target.closest("[data-approve-with-note]");
+      if (approveWithNoteBtn) {
+        const tid = approveWithNoteBtn.dataset.approveWithNote;
+        const card = approveWithNoteBtn.closest(".review-card");
+        const ta = card ? card.querySelector("textarea") : null;
+        const note = (ta ? ta.value : getDraft(tid)).trim();
+        state.openFeedbackIds.delete(tid);
+        submitCommand({
+          type: "APPROVE",
+          target_id: tid,
+          target_version: "v1",
+          payload: { decision: "approved", ...(note ? { note } : {}) },
+          clearDraftId: tid,
+        });
         return;
       }
 
@@ -6586,6 +6613,19 @@
         renderLightboxFooter();
         return;
       }
+      if (ev.target.closest("#lightbox-approve-note-btn") && state.modal?.kind === "lightbox") {
+        const ta = $("#lightbox-feedback-input");
+        const note = (ta ? ta.value : getDraft(state.modal.targetId)).trim();
+        state.modal.feedbackOpen = false;
+        submitCommand({
+          type: "APPROVE",
+          target_id: state.modal.targetId,
+          target_version: state.modal.versionHash || "v1",
+          payload: { decision: "approved", target_type: state.modal.targetType, ...(note ? { note } : {}) },
+          clearDraftId: state.modal.targetId,
+        });
+        return;
+      }
       if (ev.target.closest("#lightbox-send-back-btn") && state.modal?.kind === "lightbox") {
         const ta = $("#lightbox-feedback-input");
         const note = (ta ? ta.value : getDraft(state.modal.targetId)).trim();
@@ -6630,6 +6670,19 @@
           const scrollEl = $("#reader-scroll");
           if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
         }
+        return;
+      }
+      if (ev.target.closest("#reader-approve-note-btn") && state.modal?.kind === "reader") {
+        const ta = $("#reader-feedback-input");
+        const note = (ta ? ta.value : getDraft(state.modal.targetId)).trim();
+        state.modal.feedbackOpen = false;
+        submitCommand({
+          type: "APPROVE",
+          target_id: state.modal.targetId,
+          target_version: "v1",
+          payload: { decision: "approved", target_type: state.modal.targetType || "devblog", ...(note ? { note } : {}) },
+          clearDraftId: state.modal.targetId,
+        });
         return;
       }
       if (ev.target.closest("#reader-send-edit-btn") && state.modal?.kind === "reader") {
