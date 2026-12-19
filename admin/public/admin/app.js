@@ -521,7 +521,7 @@
         return false;
       }
       const data = await res.json().catch(() => ({}));
-      if (data.synced === "github") {
+      if (data.synced === "d1" || data.synced === "github") {
         cmd.sync_state = "synced";
         saveOutbox();
         return true;
