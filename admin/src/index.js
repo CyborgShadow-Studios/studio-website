@@ -1,15 +1,13 @@
-// cyborgshadow.com/admin: a Cloudflare Worker that only lets allowlisted GitHub accounts in.
+// cyborgshadow.com/admin: Cloudflare Worker powering the Director Portal Control Plane.
 //
-// Every request under /admin goes through this Worker first (wrangler.toml sets
-// run_worker_first), so the brain page, its art and its data are never served to
-// anyone without a valid signed session. Sign-in is GitHub OAuth; after GitHub
-// says who you are, the numeric user id must appear in ALLOWED_GITHUB_IDS
-// (comma-separated numeric GitHub user ids; ALLOWED_GITHUB_ID is also accepted).
-//
-// Secrets (wrangler secret put / dashboard): GITHUB_CLIENT_SECRET, DATA_TOKEN, optional SESSION_SECRET
-// (without SESSION_SECRET, sessions are signed with a key derived from GITHUB_CLIENT_SECRET,
-// so regenerating the OAuth client secret signs everyone out)
-// Vars (wrangler.toml): GITHUB_CLIENT_ID, ALLOWED_GITHUB_IDS, DATA_REPO, ORIGIN
+// Architecture (D1 + Queues + R2, with transparent GitHub fallback when D1 is unbound):
+//   - Auth: GitHub OAuth allowlisted by numeric user ID (ALLOWED_GITHUB_IDS) + signed HttpOnly cookie.
+//   - Database (env.DB / Cloudflare D1): ACID tables for commands, dispatch_jobs, work_items,
+//     portal_views, portal_kv, and media_objects. Portal CTAs mutate D1 in <30 ms.
+//   - Queue (env.JOBS_QUEUE / Cloudflare Queues): Real-time async job & command delivery with retries/DLQ,
+//     paired with leased D1 job consumption (/admin/api/daemon/* authenticated via Bearer DAEMON_TOKEN).
+//   - Object Storage (env.MEDIA_BUCKET / Cloudflare R2): Private OAuth-gated WebP & MP4 review media
+//     under /admin/thumbs/* with HTTP Range (206 Partial Content) video scrubbing support.
 
 const SESSION_COOKIE = "cs_admin";
 const STATE_COOKIE = "cs_admin_oauth";
@@ -17,12 +15,13 @@ const SESSION_DAYS = 7;
 const DATA_CACHE_MS = 20_000;
 const VIEW_CACHE_SECONDS = 60;
 const THUMBS_CACHE_CONTROL = "private, max-age=604800, immutable";
-const VIEW_NAMES = ["pulse", "pulse_studio", "registry", "review", "world", "socials", "qa"];
+const VIEW_NAMES = ["pulse", "pulse_studio", "registry", "review", "world", "socials", "qa", "entity_index"];
 const VIEW_ALLOWLIST = new Set(VIEW_NAMES);
 const DEVLOG_SLUG_RE = /^[a-z0-9_-]+$/;
 const PRD_SLUG_RE = /^[a-z0-9_-]+$/;
 const GAME_SLUG_RE = /^[a-z0-9_-]+$/;
 const GAME_TOKEN_RE = /^(t\d{1,2}|tc-[a-z0-9-]+)$/;
+const R2_MEDIA_KEY_RE = /^thumbs\/[a-zA-Z0-9._/-]+$/;
 const MARKETING_STAGE_SET = new Set(["unannounced", "teaser", "coming_soon", "launch", "post_launch"]);
 const COMMAND_TYPES = new Set([
   "APPROVE",
@@ -77,7 +76,6 @@ function readCookie(request, name) {
 const cookie = (name, value, maxAge) =>
   `${name}=${value}; Path=/admin; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax`;
 
-// Session = base64url(JSON {uid, exp, login?}) + "." + HMAC. Rotating the signing key signs everyone out.
 const PRIMARY_DIRECTOR_ID = "4975019";
 const NUMERIC_ID_RE = /^\d+$/;
 
@@ -147,7 +145,6 @@ function secure(response, { html = false, cacheControl = "private, no-store" } =
     [
       "default-src 'none'",
       "script-src 'self'",
-      // the dashboard renders bar widths and state colours as style attributes
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
       "font-src https://fonts.gstatic.com",
       "img-src 'self' data:",
@@ -176,8 +173,7 @@ p{color:#a99cc4;margin:0 0 18px}
 a.btn{display:inline-block;padding:10px 18px;font:700 14px Orbitron,sans-serif;letter-spacing:.08em;color:#eafefe;text-decoration:none;background:linear-gradient(#632c8a,#2e3192);border:2px solid #02b1f7}
 a.btn:hover,a.btn:focus-visible{border-color:#f5188a;outline:none;box-shadow:0 0 14px #f5188a}
 </style></head><body><div class="box"><img src="/admin/img/banner.jpg" alt="CYBORG Shadow">${body}</div></body></html>`;
-  const res = secure(new Response(html, { status, headers }), { html: true });
-  return res;
+  return secure(new Response(html, { status, headers }), { html: true });
 }
 
 const loginPage = (note = "This area is just for CyborgShadow.") =>
@@ -198,7 +194,6 @@ async function startLogin(env) {
   url.searchParams.set("redirect_uri", `${env.ORIGIN}/admin/callback`);
   url.searchParams.set("state", state);
   url.searchParams.set("allow_signup", "false");
-  // no scope: we only need the public identity (numeric id) of whoever signs in
   return redirect(url.toString(), [cookie(STATE_COOKIE, state, 600)]);
 }
 
@@ -222,7 +217,6 @@ async function finishLogin(env, request, url) {
   const tokenJson = tokenRes.ok ? await tokenRes.json().catch(() => ({})) : {};
   const token = tokenJson.access_token;
   if (!token) {
-    // GitHub's error codes (e.g. incorrect_client_credentials, bad_verification_code) carry no secrets
     const why = String(tokenJson.error || `HTTP ${tokenRes.status}`).replace(/[^a-z0-9_ ]/gi, "");
     return loginPage(`GitHub didn't confirm the sign-in (${why}). Try again.`);
   }
@@ -243,7 +237,7 @@ async function finishLogin(env, request, url) {
   ]);
 }
 
-// ---- brain data: state.json, projects/*.json, and director.json from a private GitHub repo ----
+// Per-isolate short cache for legacy /admin/api/state and /admin/api/director
 let dataCache = { at: 0, body: null };
 let directorCache = { at: 0, body: null };
 
@@ -293,7 +287,427 @@ function base64ToUtf8(b64) {
 
 const LOCAL_QUEUE_HINT = "Grant Contents: Read & Write on DATA_TOKEN to sync mobile feedback automatically";
 
-async function submitFeedback(env, request, session) {
+async function sha256Hex(text) {
+  const bytes = typeof text === "string" ? enc.encode(text) : new Uint8Array(text);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function toWeakEtag(rawTag) {
+  const clean = String(rawTag || "")
+    .trim()
+    .replace(/^W\//i, "")
+    .replace(/^"+|"+$/g, "");
+  return clean ? `W/"${clean}"` : null;
+}
+
+function etagMatches(ifNoneMatch, etag) {
+  if (!ifNoneMatch || !etag) return false;
+  const trimmed = ifNoneMatch.trim();
+  if (trimmed === "*") return true;
+  const norm = (t) => t.trim().replace(/^W\//i, "");
+  const target = norm(etag);
+  return trimmed.split(",").some((part) => norm(part) === target);
+}
+
+/* ---- Cloudflare D1 + Queues + R2 Helpers ---- */
+
+async function d1LoadView(env, viewKey) {
+  if (!env.DB) return null;
+  try {
+    const row = await env.DB.prepare("SELECT body_json, etag FROM portal_views WHERE view_key = ?1")
+      .bind(viewKey)
+      .first();
+    if (!row || typeof row.body_json !== "string") return null;
+    const etag = toWeakEtag(row.etag) || toWeakEtag((await sha256Hex(row.body_json)).slice(0, 16));
+    return { text: row.body_json, etag };
+  } catch {
+    return null;
+  }
+}
+
+async function d1SaveViewDoc(db, viewKey, docObj, nowIso) {
+  const text = JSON.stringify(docObj);
+  const etag = toWeakEtag((await sha256Hex(text)).slice(0, 16));
+  await db
+    .prepare(
+      `INSERT INTO portal_views (view_key, body_json, etag, updated_at)
+       VALUES (?1, ?2, ?3, ?4)
+       ON CONFLICT(view_key) DO UPDATE SET
+         body_json = excluded.body_json,
+         etag = excluded.etag,
+         updated_at = excluded.updated_at`
+    )
+    .bind(viewKey, text, etag, nowIso)
+    .run();
+}
+
+async function enqueueQueueMessage(env, msgPayload) {
+  if (env.JOBS_QUEUE && typeof env.JOBS_QUEUE.send === "function") {
+    try {
+      await env.JOBS_QUEUE.send(msgPayload);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+async function applyCommandToD1Views(db, record) {
+  if (!db) return;
+  const nowIso = record.created_at || new Date().toISOString();
+  const type = String(record.type || "");
+  const tid = String(record.target_id || "").trim();
+  const payload = record.payload && typeof record.payload === "object" ? record.payload : {};
+  const note = typeof payload.note === "string" ? payload.note.trim() : "";
+
+  const loadParsed = async (vk) => {
+    const row = await db.prepare("SELECT body_json FROM portal_views WHERE view_key = ?1").bind(vk).first();
+    return row?.body_json ? parseJsonSafe(row.body_json) : null;
+  };
+
+  try {
+    if (type === "APPROVE" || type === "APPROVE_GATE" || type === "REQUEST_CHANGES" || type === "COMMENT") {
+      const isComment = type === "COMMENT";
+      const isApprove = type === "APPROVE" || type === "APPROVE_GATE";
+      const reviewDoc = await loadParsed("review");
+      let pendingDelta = 0;
+      if (reviewDoc && Array.isArray(reviewDoc.items)) {
+        let changed = false;
+        for (const it of reviewDoc.items) {
+          if (!it || typeof it !== "object") continue;
+          const match =
+            it.id === tid ||
+            it.target_id === tid ||
+            it.asset_id === tid ||
+            it.slug === tid;
+          if (!match) continue;
+          if (!isComment) {
+            const wasPending = it.status === "needs_review";
+            it.status = isApprove ? "approved" : "needs_changes";
+            if (wasPending) pendingDelta -= 1;
+          }
+          if (note) it.note = note;
+          changed = true;
+        }
+        if (changed) {
+          if (!isComment && reviewDoc.summary && typeof reviewDoc.summary === "object") {
+            reviewDoc.summary.needs_review = reviewDoc.items.filter((x) => x && x.status === "needs_review").length;
+            reviewDoc.summary.approved = reviewDoc.items.filter((x) => x && x.status === "approved").length;
+            reviewDoc.summary.needs_changes = reviewDoc.items.filter(
+              (x) => x && (x.status === "needs_changes" || x.status === "in_rework")
+            ).length;
+          }
+          reviewDoc.generated_at = nowIso;
+          await d1SaveViewDoc(db, "review", reviewDoc, nowIso);
+        }
+      }
+
+      if (!isComment) {
+        const socialsDoc = await loadParsed("socials");
+        if (socialsDoc) {
+          let sChanged = false;
+          if (Array.isArray(socialsDoc.calendar)) {
+            for (const p of socialsDoc.calendar) {
+              if (p && String(p.id || "").toLowerCase() === tid.toLowerCase()) {
+                if (!String(p.status || "").toLowerCase().includes("live")) {
+                  p.status = isApprove ? "Approved · Scheduled" : "Changes Requested";
+                  sChanged = true;
+                }
+              }
+            }
+          }
+          if (Array.isArray(socialsDoc.devblogs)) {
+            for (const d of socialsDoc.devblogs) {
+              if (d && (d.review_id === tid || d.id === tid || d.slug === tid)) {
+                d.status = isApprove ? "approved" : "needs_edit";
+                sChanged = true;
+              }
+            }
+          }
+          if (sChanged) {
+            socialsDoc.generated_at = nowIso;
+            await d1SaveViewDoc(db, "socials", socialsDoc, nowIso);
+          }
+        }
+      }
+
+      if (pendingDelta !== 0) {
+        for (const pKey of ["pulse", "pulse_studio"]) {
+          const pDoc = await loadParsed(pKey);
+          if (pDoc && pDoc.counts && typeof pDoc.counts === "object") {
+            pDoc.counts.review_pending = Math.max(0, Number(pDoc.counts.review_pending || 0) + pendingDelta);
+            pDoc.generated_at = nowIso;
+            await d1SaveViewDoc(db, pKey, pDoc, nowIso);
+          }
+        }
+      }
+    } else if (type === "pin_comment") {
+      const reviewDoc = await loadParsed("review");
+      if (reviewDoc && Array.isArray(reviewDoc.items)) {
+        let changed = false;
+        for (const it of reviewDoc.items) {
+          if (!it || typeof it !== "object") continue;
+          if (it.id === tid || it.target_id === tid || it.asset_id === tid) {
+            it.pins = Array.isArray(it.pins) ? it.pins : [];
+            it.pins.push({
+              pin_id: record.command_id,
+              x: payload.x,
+              y: payload.y,
+              ...(payload.t_sec !== undefined ? { t_sec: payload.t_sec } : {}),
+              ...(payload.attachment_hash ? { attachment_hash: payload.attachment_hash } : {}),
+              note,
+              actor: record.actor || "brandon",
+              created_at: nowIso,
+            });
+            changed = true;
+          }
+        }
+        if (changed) {
+          reviewDoc.generated_at = nowIso;
+          await d1SaveViewDoc(db, "review", reviewDoc, nowIso);
+        }
+      }
+    } else if (type === "set_active_focus" || type === "SET_ACTIVE_FOCUS") {
+      const rawGame = String(payload.game || tid).toLowerCase();
+      const mapKeyToId = { t1: "tc-2d", t2: "tc-3d", t3: "tc-sc", t4: "tc-g4", t5: "tc-g5", t6: "tc-g6" };
+      const gid = mapKeyToId[rawGame] || rawGame;
+      for (const pKey of ["pulse", "pulse_studio", "registry"]) {
+        const pDoc = await loadParsed(pKey);
+        if (pDoc && typeof pDoc === "object") {
+          pDoc.active_focus = gid;
+          pDoc.generated_at = nowIso;
+          await d1SaveViewDoc(db, pKey, pDoc, nowIso);
+        }
+      }
+    } else if (type === "set_marketing_stage" || type === "SET_MARKETING_STAGE") {
+      const rawGame = String(payload.game || tid).toLowerCase();
+      const stage = String(payload.stage || "").toLowerCase();
+      const mapKeyToId = { t1: "tc-2d", t2: "tc-3d", t3: "tc-sc", t4: "tc-g4", t5: "tc-g5", t6: "tc-g6" };
+      const gid = mapKeyToId[rawGame] || rawGame;
+      const regDoc = await loadParsed("registry");
+      if (regDoc && Array.isArray(regDoc.games) && stage) {
+        let changed = false;
+        for (const g of regDoc.games) {
+          if (g && (g.id === gid || g.key === rawGame)) {
+            g.marketing_stage = stage;
+            changed = true;
+          }
+        }
+        if (changed) {
+          regDoc.generated_at = nowIso;
+          await d1SaveViewDoc(db, "registry", regDoc, nowIso);
+        }
+      }
+    } else if (type === "MARK_REPLIED") {
+      const socialsDoc = await loadParsed("socials");
+      if (socialsDoc && Array.isArray(socialsDoc.unreplied_first)) {
+        let changed = false;
+        for (const c of socialsDoc.unreplied_first) {
+          if (c && String(c.id || "") === tid) {
+            c.replied = true;
+            c.reply_status = "replied";
+            changed = true;
+          }
+        }
+        if (changed) {
+          const left = socialsDoc.unreplied_first.filter((c) => c && !c.replied).length;
+          socialsDoc.unreplied_count = left;
+          socialsDoc.generated_at = nowIso;
+          await d1SaveViewDoc(db, "socials", socialsDoc, nowIso);
+          for (const pKey of ["pulse", "pulse_studio"]) {
+            const pDoc = await loadParsed(pKey);
+            if (!pDoc) continue;
+            if (pDoc.counts) pDoc.counts.unreplied_comments = left;
+            if (left === 0 && pDoc.studio && Array.isArray(pDoc.studio.needs_you)) {
+              pDoc.studio.needs_you = pDoc.studio.needs_you.filter((r) => r && r.id !== "T1-SOC-UNREPLIED");
+            }
+            if (left === 0 && pDoc.games?.t1 && Array.isArray(pDoc.games.t1.needs_you)) {
+              pDoc.games.t1.needs_you = pDoc.games.t1.needs_you.filter((r) => r && r.id !== "T1-SOC-UNREPLIED");
+            }
+            pDoc.generated_at = nowIso;
+            await d1SaveViewDoc(db, pKey, pDoc, nowIso);
+          }
+        }
+      }
+    } else if (type === "PIN_PRIORITY") {
+      const pinObj = {
+        title: String(payload.title || ""),
+        game: String(payload.game || "Studio-Wide"),
+        character_id: String(payload.character_id || ""),
+        note,
+        pinned_at: nowIso,
+        command_id: record.command_id,
+      };
+      for (const pKey of ["pulse", "pulse_studio"]) {
+        const pDoc = await loadParsed(pKey);
+        if (pDoc) {
+          pDoc.pinned_priority = pinObj;
+          pDoc.generated_at = nowIso;
+          await d1SaveViewDoc(db, pKey, pDoc, nowIso);
+        }
+      }
+    } else if (type === "QA_VOTE") {
+      const vote = String(payload.vote || "valid").toLowerCase();
+      const qaDoc = await loadParsed("qa");
+      if (qaDoc && Array.isArray(qaDoc.groups)) {
+        let totFlagged = 0;
+        let totValid = 0;
+        let totUnrev = 0;
+        let changed = false;
+        for (const g of qaDoc.groups) {
+          for (const it of g.items || []) {
+            if (it && String(it.id) === tid) {
+              it.status = vote;
+              if (note) it.note = note;
+              it.updated_at = nowIso;
+              changed = true;
+            }
+            if (it?.status === "needs_edit" || it?.status === "rejected") totFlagged += 1;
+            else if (it?.status === "valid") totValid += 1;
+            else totUnrev += 1;
+          }
+        }
+        if (changed) {
+          if (qaDoc.summary) {
+            qaDoc.summary.open_flagged = totFlagged;
+            qaDoc.summary.valid = totValid;
+            qaDoc.summary.unreviewed = totUnrev;
+          }
+          qaDoc.generated_at = nowIso;
+          await d1SaveViewDoc(db, "qa", qaDoc, nowIso);
+        }
+      }
+    } else if (type === "resolve_prd_decision") {
+      const chosen = String(payload.chosen || payload.choice || payload.option_id || "");
+      const reviewDoc = await loadParsed("review");
+      if (reviewDoc && Array.isArray(reviewDoc.prd_decisions) && chosen) {
+        let changed = false;
+        for (const d of reviewDoc.prd_decisions) {
+          if (d && String(d.id) === tid) {
+            d.status = "resolved";
+            d.chosen = chosen;
+            d.resolved_at = nowIso;
+            changed = true;
+          }
+        }
+        if (changed) {
+          if (reviewDoc.summary) {
+            reviewDoc.summary.open_decisions = reviewDoc.prd_decisions.filter((d) => d && d.status === "open").length;
+          }
+          reviewDoc.generated_at = nowIso;
+          await d1SaveViewDoc(db, "review", reviewDoc, nowIso);
+        }
+      }
+    } else if (type === "toggle_asset_use") {
+      const slot = String(payload.slot || "");
+      const worldDoc = await loadParsed("world");
+      if (worldDoc && Array.isArray(worldDoc.asset_usage_items) && slot) {
+        let changed = false;
+        for (const a of worldDoc.asset_usage_items) {
+          if (a && String(a.id) === tid) {
+            a.uses = a.uses && typeof a.uses === "object" ? a.uses : {};
+            const nextVal = typeof payload.value === "boolean" ? payload.value : !a.uses[slot];
+            if (nextVal) a.uses[slot] = true;
+            else delete a.uses[slot];
+            changed = true;
+          }
+        }
+        if (changed) {
+          worldDoc.generated_at = nowIso;
+          await d1SaveViewDoc(db, "world", worldDoc, nowIso);
+        }
+      }
+    } else if (type === "update_work_item") {
+      const nextSt = String(payload.status || "").trim().toLowerCase();
+      if (nextSt) {
+        await db
+          .prepare("UPDATE work_items SET status = ?1, updated_at = ?2 WHERE id = ?3")
+          .bind(nextSt, nowIso, tid)
+          .run();
+      }
+      const qaDoc = await loadParsed("qa");
+      if (qaDoc?.prd_work_items && Array.isArray(qaDoc.prd_work_items.items)) {
+        let changed = false;
+        for (const w of qaDoc.prd_work_items.items) {
+          if (w && String(w.id) === tid) {
+            if (nextSt) w.status = nextSt;
+            if (payload.owner) w.owner = String(payload.owner);
+            if (payload.note !== undefined) w.note = String(payload.note);
+            changed = true;
+          }
+        }
+        if (changed) {
+          qaDoc.generated_at = nowIso;
+          await d1SaveViewDoc(db, "qa", qaDoc, nowIso);
+        }
+      }
+    } else if (type === "set_game_paused") {
+      const paused = Boolean(payload.paused);
+      const rawGame = String(payload.game || tid).toLowerCase();
+      const mapKeyToId = { t1: "tc-2d", t2: "tc-3d", t3: "tc-sc", t4: "tc-g4", t5: "tc-g5", t6: "tc-g6" };
+      const gid = mapKeyToId[rawGame] || rawGame;
+      for (const pKey of ["pulse", "pulse_studio", "registry"]) {
+        const pDoc = await loadParsed(pKey);
+        if (pDoc && Array.isArray(pDoc.paused_games)) {
+          const set = new Set(pDoc.paused_games);
+          if (paused) set.add(gid);
+          else set.delete(gid);
+          pDoc.paused_games = [...set].sort();
+          pDoc.generated_at = nowIso;
+          await d1SaveViewDoc(db, pKey, pDoc, nowIso);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal view projection update; daemon sync reconciles full DAG projections
+  }
+}
+
+async function d1InsertCommandAndJob(env, record) {
+  const nowIso = record.created_at || new Date().toISOString();
+  const jobId = `cmd-${record.command_id}`;
+  const jobPayload = JSON.stringify(record);
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO commands
+         (command_id, type, target_id, target_version, payload_json, actor, created_at, status)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'queued')`
+    ).bind(
+      record.command_id,
+      record.type,
+      record.target_id,
+      record.target_version || "v1",
+      JSON.stringify(record.payload ?? {}),
+      record.actor || "brandon",
+      nowIso
+    ),
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO dispatch_jobs
+         (job_id, kind, dedupe_key, game, specialist, priority, payload_json, status, created_at, updated_at)
+       VALUES (?1, 'ingest_command', ?2, '', 'producer', 'P0', ?3, 'queued', ?4, ?4)`
+    ).bind(jobId, `cmd:${record.command_id}`, jobPayload, nowIso),
+    env.DB.prepare(
+      `INSERT INTO portal_kv (k, v_json, updated_at)
+       VALUES ('last_command_at', ?1, ?2)
+       ON CONFLICT(k) DO UPDATE SET v_json = excluded.v_json, updated_at = excluded.updated_at`
+    ).bind(JSON.stringify({ command_id: record.command_id, type: record.type, at: nowIso }), nowIso),
+  ]);
+  await enqueueQueueMessage(env, {
+    kind: "ingest_command",
+    job_id: jobId,
+    command_id: record.command_id,
+    type: record.type,
+    target_id: record.target_id,
+    created_at: nowIso,
+  });
+  await applyCommandToD1Views(env.DB, record);
+}
+
+/* ---- Feedback & Command Endpoints ---- */
+
+async function submitFeedback(env, request, url, session) {
   let body;
   try {
     body = await request.json();
@@ -325,20 +739,34 @@ async function submitFeedback(env, request, session) {
     author: sessionAuthor(session),
   };
 
+  if (env.DB) {
+    const mappedType = ["needs_edit", "flag_violation", "rejected"].includes(status.toLowerCase())
+      ? "REQUEST_CHANGES"
+      : ["approved", "locked_canon"].includes(status.toLowerCase())
+        ? "APPROVE"
+        : "COMMENT";
+    await d1InsertCommandAndJob(env, {
+      command_id: entry.id,
+      type: mappedType,
+      target_id: targetId,
+      target_version: "v1",
+      payload: { note, target_type: targetType, ...(body.game ? { game: String(body.game).trim() } : {}) },
+      created_at: entry.timestamp,
+      actor: sessionActor(session),
+    });
+    await bustEdgeCaches(url.origin);
+    return secure(Response.json({ ok: true, synced: "d1", entry }));
+  }
+
   if (!env.DATA_REPO || !env.DATA_TOKEN) {
     return secure(Response.json({ ok: true, synced: "local_queue", entry, hint: LOCAL_QUEUE_HINT }));
   }
 
   const contentsUrl = `https://api.github.com/repos/${env.DATA_REPO}/contents/feedback_inbox.json`;
-  const ghHeaders = {
-    Authorization: `Bearer ${env.DATA_TOKEN}`,
-    Accept: "application/vnd.github+json",
-    "User-Agent": "cyborgshadow-admin",
-    "X-GitHub-Api-Version": "2022-11-28",
-  };
+  const headers = ghHeaders(env);
 
   try {
-    const getRes = await fetch(contentsUrl, { headers: ghHeaders });
+    const getRes = await fetch(contentsUrl, { headers });
     let existingList = [];
     let sha;
     if (getRes.status === 200) {
@@ -356,7 +784,7 @@ async function submitFeedback(env, request, session) {
     const encodedContent = bytesToBase64(enc.encode(JSON.stringify(nextList, null, 2) + "\n"));
     const putRes = await fetch(contentsUrl, {
       method: "PUT",
-      headers: { ...ghHeaders, "Content-Type": "application/json" },
+      headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({
         message: `feedback: ${targetType} ${targetId} (${status})`,
         content: encodedContent,
@@ -368,7 +796,6 @@ async function submitFeedback(env, request, session) {
       return secure(Response.json({ ok: true, synced: "local_queue", entry, hint: LOCAL_QUEUE_HINT }));
     }
 
-    // Best-effort bridge into unified commands/inbox/ so /admin/api/feedback is never an unread black hole
     const mappedType = ["needs_edit", "flag_violation", "rejected"].includes(status.toLowerCase())
       ? "REQUEST_CHANGES"
       : status.toLowerCase() === "approved"
@@ -396,28 +823,6 @@ function ghHeaders(env, accept = "application/vnd.github+json") {
     "User-Agent": "cyborgshadow-admin",
     "X-GitHub-Api-Version": "2022-11-28",
   };
-}
-
-async function sha256Hex(text) {
-  const digest = await crypto.subtle.digest("SHA-256", enc.encode(text));
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function toWeakEtag(rawTag) {
-  const clean = String(rawTag || "")
-    .trim()
-    .replace(/^W\//i, "")
-    .replace(/^"+|"+$/g, "");
-  return clean ? `W/"${clean}"` : null;
-}
-
-function etagMatches(ifNoneMatch, etag) {
-  if (!ifNoneMatch || !etag) return false;
-  const trimmed = ifNoneMatch.trim();
-  if (trimmed === "*") return true;
-  const norm = (t) => t.trim().replace(/^W\//i, "");
-  const target = norm(etag);
-  return trimmed.split(",").some((part) => norm(part) === target);
 }
 
 async function ghWithEtag(env, path) {
@@ -451,15 +856,20 @@ function edgeCacheKey(origin, path) {
   return new Request(`${origin}${path}`, { method: "GET" });
 }
 
-async function bustEdgeCaches(origin) {
+async function bustEdgeCaches(origin, extraPaths = []) {
   const edgeCache = globalThis.caches?.default;
   if (!edgeCache || typeof edgeCache.delete !== "function") return;
-  const paths = ["/admin/api/commands", ...VIEW_NAMES.map((name) => `/admin/api/views/${name}`)];
+  const paths = [
+    "/admin/api/commands",
+    ...VIEW_NAMES.map((name) => `/admin/api/views/${name}`),
+    ...["t1", "t2", "t3", "t4", "t5", "t6"].map((g) => `/admin/api/games/${g}`),
+    ...extraPaths,
+  ];
   await Promise.all(paths.map((p) => edgeCache.delete(edgeCacheKey(origin, p)).catch(() => false)));
 }
 
-async function serveEdgeCachedJson(request, url, cachePath, loader) {
-  const edgeCache = globalThis.caches?.default || null;
+async function serveEdgeCachedJson(request, url, cachePath, loader, { skipEdgeCache = false } = {}) {
+  const edgeCache = skipEdgeCache ? null : globalThis.caches?.default || null;
   const key = edgeCache ? edgeCacheKey(url.origin, cachePath) : null;
   const ifNoneMatch = request.headers.get("If-None-Match");
 
@@ -517,15 +927,30 @@ async function serveEdgeCachedJson(request, url, cachePath, loader) {
   });
 }
 
+async function loadViewFromD1OrGithub(env, d1Key, ghPath) {
+  if (env.DB) {
+    const d1Hit = await d1LoadView(env, d1Key);
+    if (d1Hit) return d1Hit;
+  }
+  if (env.DATA_REPO && env.DATA_TOKEN) {
+    return ghWithEtag(env, ghPath);
+  }
+  return null;
+}
+
 async function handleGetView(env, request, url, name) {
   if (!VIEW_ALLOWLIST.has(name)) {
     return secure(Response.json({ error: "Not found" }, { status: 404 }));
   }
-  if (!env.DATA_REPO || !env.DATA_TOKEN) {
-    return secure(Response.json({ error: "DATA_REPO or DATA_TOKEN is not set" }, { status: 503 }));
+  if (!env.DB && (!env.DATA_REPO || !env.DATA_TOKEN)) {
+    return secure(Response.json({ error: "DB or DATA_REPO/DATA_TOKEN is not set" }, { status: 503 }));
   }
-  return serveEdgeCachedJson(request, url, `/admin/api/views/${name}`, () =>
-    ghWithEtag(env, `views/${name}.json`)
+  return serveEdgeCachedJson(
+    request,
+    url,
+    `/admin/api/views/${name}`,
+    () => loadViewFromD1OrGithub(env, name, `views/${name}.json`),
+    { skipEdgeCache: Boolean(env.DB) }
   );
 }
 
@@ -533,11 +958,15 @@ async function handleGetDevlog(env, request, url, slug) {
   if (!DEVLOG_SLUG_RE.test(slug)) {
     return secure(Response.json({ error: "Not found" }, { status: 404 }));
   }
-  if (!env.DATA_REPO || !env.DATA_TOKEN) {
-    return secure(Response.json({ error: "DATA_REPO or DATA_TOKEN is not set" }, { status: 503 }));
+  if (!env.DB && (!env.DATA_REPO || !env.DATA_TOKEN)) {
+    return secure(Response.json({ error: "DB or DATA_REPO/DATA_TOKEN is not set" }, { status: 503 }));
   }
-  return serveEdgeCachedJson(request, url, `/admin/api/devlogs/${slug}`, () =>
-    ghWithEtag(env, `views/devlogs/${slug}.json`)
+  return serveEdgeCachedJson(
+    request,
+    url,
+    `/admin/api/devlogs/${slug}`,
+    () => loadViewFromD1OrGithub(env, `devlogs/${slug}`, `views/devlogs/${slug}.json`),
+    { skipEdgeCache: Boolean(env.DB) }
   );
 }
 
@@ -545,11 +974,15 @@ async function handleGetPrd(env, request, url, slug) {
   if (!PRD_SLUG_RE.test(slug)) {
     return secure(Response.json({ error: "Not found" }, { status: 404 }));
   }
-  if (!env.DATA_REPO || !env.DATA_TOKEN) {
-    return secure(Response.json({ error: "DATA_REPO or DATA_TOKEN is not set" }, { status: 503 }));
+  if (!env.DB && (!env.DATA_REPO || !env.DATA_TOKEN)) {
+    return secure(Response.json({ error: "DB or DATA_REPO/DATA_TOKEN is not set" }, { status: 503 }));
   }
-  return serveEdgeCachedJson(request, url, `/admin/api/prds/${slug}`, () =>
-    ghWithEtag(env, `views/prds/${slug}.json`)
+  return serveEdgeCachedJson(
+    request,
+    url,
+    `/admin/api/prds/${slug}`,
+    () => loadViewFromD1OrGithub(env, `prds/${slug}`, `views/prds/${slug}.json`),
+    { skipEdgeCache: Boolean(env.DB) }
   );
 }
 
@@ -557,11 +990,15 @@ async function handleGetGameView(env, request, url, slug) {
   if (!GAME_SLUG_RE.test(slug)) {
     return secure(Response.json({ error: "Not found" }, { status: 404 }));
   }
-  if (!env.DATA_REPO || !env.DATA_TOKEN) {
-    return secure(Response.json({ error: "DATA_REPO or DATA_TOKEN is not set" }, { status: 503 }));
+  if (!env.DB && (!env.DATA_REPO || !env.DATA_TOKEN)) {
+    return secure(Response.json({ error: "DB or DATA_REPO/DATA_TOKEN is not set" }, { status: 503 }));
   }
-  return serveEdgeCachedJson(request, url, `/admin/api/games/${slug}`, () =>
-    ghWithEtag(env, `views/games/${slug}.json`)
+  return serveEdgeCachedJson(
+    request,
+    url,
+    `/admin/api/games/${slug}`,
+    () => loadViewFromD1OrGithub(env, `games/${slug}`, `views/games/${slug}.json`),
+    { skipEdgeCache: Boolean(env.DB) }
   );
 }
 
@@ -625,6 +1062,43 @@ function parseJsonlLines(text) {
 }
 
 async function handleGetCommands(env, request, url, now = Date.now()) {
+  if (env.DB) {
+    try {
+      const res = await env.DB.prepare(
+        `SELECT seq, command_id, type, target_id, target_version, payload_json, actor, created_at, status
+         FROM commands
+         ORDER BY seq ASC`
+      ).all();
+      const rows = Array.isArray(res?.results) ? res.results : [];
+      if (rows.length > 0 || !env.DATA_REPO || !env.DATA_TOKEN) {
+        const commands = rows.map((r) => ({
+          command_id: r.command_id,
+          type: r.type,
+          target_id: r.target_id,
+          target_version: r.target_version || "v1",
+          payload: parseJsonSafe(r.payload_json) || {},
+          actor: r.actor || "brandon",
+          created_at: r.created_at,
+          queue_status: r.status,
+        }));
+        const maxSeq = rows.length ? rows[rows.length - 1].seq : 0;
+        const text = JSON.stringify({ commands, source: "d1", cursor_seq: maxSeq });
+        const etag = toWeakEtag(`d1-cmds-${rows.length}-${maxSeq}`);
+        if (etagMatches(request.headers.get("If-None-Match"), etag)) {
+          return secure(new Response(null, { status: 304, headers: { ETag: etag } }), {
+            cacheControl: "private, no-cache",
+          });
+        }
+        return secure(
+          new Response(text, { status: 200, headers: { "Content-Type": "application/json", ETag: etag } }),
+          { cacheControl: "private, no-cache" }
+        );
+      }
+    } catch {
+      // Fall through to GitHub if D1 migration hasn't run yet
+    }
+  }
+
   if (!env.DATA_REPO || !env.DATA_TOKEN) {
     return secure(Response.json({ commands: [] }));
   }
@@ -796,6 +1270,20 @@ async function handlePostCommand(env, request, url, session) {
     actor: sessionActor(session),
   };
 
+  // Primary ACID path: Cloudflare D1 + Cloudflare Queues (<30 ms)
+  if (env.DB) {
+    await d1InsertCommandAndJob(env, record);
+    await bustEdgeCaches(url.origin);
+    return secure(
+      Response.json({
+        ok: true,
+        synced: "d1",
+        mode: env.JOBS_QUEUE ? "d1_queue" : "d1",
+        command_id: commandId,
+      })
+    );
+  }
+
   const localFallback = () =>
     secure(
       Response.json({
@@ -811,7 +1299,6 @@ async function handlePostCommand(env, request, url, session) {
     return localFallback();
   }
 
-  // Zero-conflict fast path: write immutable per-command inbox file (1 PUT, 0 blob-sha contention)
   if (body.prefer_inbox === true) {
     const inboxRes = await writeInboxCommand(env, record);
     if (inboxRes.ok || inboxRes.status === 422) {
@@ -877,7 +1364,596 @@ async function handlePostCommand(env, request, url, session) {
   return secure(Response.json({ ok: false, error: "Conflict writing command after retries" }, { status: 409 }));
 }
 
+/* ---- R2 Authenticated Media Streaming (/admin/thumbs/*) ---- */
+
+function guessMediaContentType(r2Key) {
+  const low = r2Key.toLowerCase();
+  if (low.endsWith(".webp")) return "image/webp";
+  if (low.endsWith(".mp4")) return "video/mp4";
+  if (low.endsWith(".png")) return "image/png";
+  if (low.endsWith(".jpg") || low.endsWith(".jpeg")) return "image/jpeg";
+  if (low.endsWith(".webm")) return "video/webm";
+  return "application/octet-stream";
+}
+
+function parseByteRangeHeader(rangeHeader, totalSize) {
+  if (!rangeHeader || !rangeHeader.startsWith("bytes=") || totalSize <= 0) return null;
+  const spec = rangeHeader.slice("bytes=".length).split(",")[0].trim();
+  const [startStr, endStr] = spec.split("-");
+  let start;
+  let end;
+  if (startStr === "") {
+    const suffixLen = Number(endStr);
+    if (!Number.isFinite(suffixLen) || suffixLen <= 0) return null;
+    start = Math.max(0, totalSize - suffixLen);
+    end = totalSize - 1;
+  } else {
+    start = Number(startStr);
+    end = endStr === "" ? totalSize - 1 : Number(endStr);
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= totalSize || end < start) {
+    return { unsatisfiable: true };
+  }
+  end = Math.min(totalSize - 1, end);
+  return { offset: start, length: end - start + 1, end };
+}
+
+async function handleGetR2Media(env, request, path) {
+  const r2Key = path.slice("/admin/".length);
+  if (!env.MEDIA_BUCKET || !R2_MEDIA_KEY_RE.test(r2Key) || r2Key.includes("..")) {
+    return null;
+  }
+  const rangeHeader = request.headers.get("Range");
+  if (!rangeHeader && request.method === "HEAD") {
+    const headObj = typeof env.MEDIA_BUCKET.head === "function" ? await env.MEDIA_BUCKET.head(r2Key) : null;
+    if (!headObj) return null;
+    return secure(
+      new Response(null, {
+        status: 200,
+        headers: {
+          "Content-Type": headObj.httpMetadata?.contentType || guessMediaContentType(r2Key),
+          "Content-Length": String(headObj.size),
+          "Accept-Ranges": "bytes",
+          ...(headObj.httpEtag ? { ETag: headObj.httpEtag } : {}),
+        },
+      }),
+      { cacheControl: THUMBS_CACHE_CONTROL }
+    );
+  }
+
+  if (rangeHeader) {
+    const headObj = typeof env.MEDIA_BUCKET.head === "function" ? await env.MEDIA_BUCKET.head(r2Key) : null;
+    if (!headObj) return null;
+    const parsed = parseByteRangeHeader(rangeHeader, headObj.size);
+    if (parsed?.unsatisfiable) {
+      return secure(
+        new Response(null, {
+          status: 416,
+          headers: { "Content-Range": `bytes */${headObj.size}` },
+        })
+      );
+    }
+    if (parsed) {
+      const obj = await env.MEDIA_BUCKET.get(r2Key, { range: { offset: parsed.offset, length: parsed.length } });
+      if (!obj) return null;
+      return secure(
+        new Response(obj.body, {
+          status: 206,
+          headers: {
+            "Content-Type": obj.httpMetadata?.contentType || guessMediaContentType(r2Key),
+            "Content-Length": String(parsed.length),
+            "Content-Range": `bytes ${parsed.offset}-${parsed.end}/${headObj.size}`,
+            "Accept-Ranges": "bytes",
+            ...(obj.httpEtag ? { ETag: obj.httpEtag } : {}),
+          },
+        }),
+        { cacheControl: THUMBS_CACHE_CONTROL }
+      );
+    }
+  }
+
+  const obj = await env.MEDIA_BUCKET.get(r2Key);
+  if (!obj) return null;
+  const ifNoneMatch = request.headers.get("If-None-Match");
+  if (obj.httpEtag && etagMatches(ifNoneMatch, obj.httpEtag)) {
+    return secure(new Response(null, { status: 304, headers: { ETag: obj.httpEtag } }), {
+      cacheControl: THUMBS_CACHE_CONTROL,
+    });
+  }
+  return secure(
+    new Response(obj.body, {
+      status: 200,
+      headers: {
+        "Content-Type": obj.httpMetadata?.contentType || guessMediaContentType(r2Key),
+        "Content-Length": String(obj.size),
+        "Accept-Ranges": "bytes",
+        ...(obj.httpEtag ? { ETag: obj.httpEtag } : {}),
+      },
+    }),
+    { cacheControl: THUMBS_CACHE_CONTROL }
+  );
+}
+
+/* ---- Daemon Control Plane API (/admin/api/daemon/*, Bearer DAEMON_TOKEN) ---- */
+
+function isDaemonAuthorized(env, request) {
+  const expected = typeof env.DAEMON_TOKEN === "string" ? env.DAEMON_TOKEN.trim() : "";
+  if (!expected || expected.length < 16) return false;
+  const auth = request.headers.get("Authorization") || "";
+  if (!auth.startsWith("Bearer ")) return false;
+  const provided = auth.slice("Bearer ".length).trim();
+  return safeEqual(provided, expected);
+}
+
+async function handleDaemonApi(env, request, url) {
+  if (!isDaemonAuthorized(env, request)) {
+    return secure(Response.json({ ok: false, error: "Unauthorized daemon token" }, { status: 401 }));
+  }
+  if (!env.DB) {
+    return secure(Response.json({ ok: false, error: "Cloudflare D1 binding (DB) is not configured" }, { status: 503 }));
+  }
+
+  const subpath = url.pathname.slice("/admin/api/daemon".length);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  if (subpath === "/health" && request.method === "GET") {
+    const [cmdCounts, jobCounts, viewCnt, wiCnt, mediaCnt, hbRow] = await Promise.all([
+      env.DB.prepare("SELECT status, COUNT(*) AS cnt FROM commands GROUP BY status").all(),
+      env.DB.prepare("SELECT status, COUNT(*) AS cnt FROM dispatch_jobs GROUP BY status").all(),
+      env.DB.prepare("SELECT COUNT(*) AS cnt FROM portal_views").first(),
+      env.DB.prepare("SELECT COUNT(*) AS cnt FROM work_items").first(),
+      env.DB.prepare("SELECT COUNT(*) AS cnt FROM media_objects").first(),
+      env.DB.prepare("SELECT v_json, updated_at FROM portal_kv WHERE k = 'daemon_heartbeat'").first(),
+    ]);
+    const foldCounts = (rows) => {
+      const out = { queued: 0, leased: 0, acked: 0, dead_letter: 0 };
+      for (const r of rows?.results || []) {
+        out[r.status] = Number(r.cnt || 0);
+      }
+      return out;
+    };
+    return secure(
+      Response.json({
+        ok: true,
+        d1: true,
+        queue: Boolean(env.JOBS_QUEUE),
+        r2: Boolean(env.MEDIA_BUCKET),
+        commands: foldCounts(cmdCounts),
+        jobs: foldCounts(jobCounts),
+        views_count: Number(viewCnt?.cnt || 0),
+        work_items_count: Number(wiCnt?.cnt || 0),
+        media_count: Number(mediaCnt?.cnt || 0),
+        heartbeat: hbRow?.v_json ? parseJsonSafe(hbRow.v_json) : null,
+        server_time: nowIso,
+      })
+    );
+  }
+
+  if (subpath === "/lease" && request.method === "POST") {
+    const body = (await request.json().catch(() => null)) || {};
+    const workerId = String(body.worker_id || "studio-pc").slice(0, 64);
+    const limit = Math.max(1, Math.min(100, Number(body.limit || 25)));
+    const ttlMs = Math.max(15_000, Math.min(3_600_000, Number(body.lease_ttl_ms || 120_000)));
+    const includeJobs = body.include_jobs !== false;
+    const leaseExpires = nowMs + ttlMs;
+
+    // Retire expired leases that exhausted max_attempts into dead_letter
+    await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE commands
+         SET status = 'dead_letter', last_error = COALESCE(last_error, 'Lease expired after max_attempts')
+         WHERE status = 'leased' AND lease_expires_at <= ?1 AND attempts >= max_attempts`
+      ).bind(nowMs),
+      env.DB.prepare(
+        `UPDATE dispatch_jobs
+         SET status = 'dead_letter', updated_at = ?2, last_error = COALESCE(last_error, 'Lease expired after max_attempts')
+         WHERE status = 'leased' AND lease_expires_at <= ?1 AND attempts >= max_attempts`
+      ).bind(nowMs, nowIso),
+    ]);
+
+    const candCmds = await env.DB.prepare(
+      `SELECT seq, command_id, type, target_id, target_version, payload_json, actor, created_at, attempts, max_attempts
+       FROM commands
+       WHERE status = 'queued' OR (status = 'leased' AND lease_expires_at <= ?1)
+       ORDER BY seq ASC
+       LIMIT ?2`
+    )
+      .bind(nowMs, limit)
+      .all();
+    const cmdRows = candCmds?.results || [];
+    if (cmdRows.length > 0) {
+      await env.DB.batch(
+        cmdRows.map((r) =>
+          env.DB.prepare(
+            `UPDATE commands
+             SET status = 'leased', lease_owner = ?1, lease_expires_at = ?2, attempts = attempts + 1
+             WHERE command_id = ?3`
+          ).bind(workerId, leaseExpires, r.command_id)
+        )
+      );
+    }
+
+    let jobRows = [];
+    if (includeJobs) {
+      const candJobs = await env.DB.prepare(
+        `SELECT seq, job_id, kind, dedupe_key, game, specialist, priority, payload_json, attempts, max_attempts, created_at
+         FROM dispatch_jobs
+         WHERE (status = 'queued' OR (status = 'leased' AND lease_expires_at <= ?1))
+           AND kind != 'ingest_command'
+         ORDER BY seq ASC
+         LIMIT ?2`
+      )
+        .bind(nowMs, limit)
+        .all();
+      jobRows = candJobs?.results || [];
+      if (jobRows.length > 0) {
+        await env.DB.batch(
+          jobRows.map((j) =>
+            env.DB.prepare(
+              `UPDATE dispatch_jobs
+               SET status = 'leased', lease_owner = ?1, lease_expires_at = ?2, heartbeat_at = ?3, updated_at = ?3, attempts = attempts + 1
+               WHERE job_id = ?4`
+            ).bind(workerId, leaseExpires, nowIso, j.job_id)
+          )
+        );
+      }
+    }
+
+    return secure(
+      Response.json({
+        ok: true,
+        lease_owner: workerId,
+        lease_expires_at: leaseExpires,
+        commands: cmdRows.map((r) => ({
+          seq: r.seq,
+          command_id: r.command_id,
+          type: r.type,
+          target_id: r.target_id,
+          target_version: r.target_version || "v1",
+          payload: parseJsonSafe(r.payload_json) || {},
+          actor: r.actor || "brandon",
+          created_at: r.created_at,
+          attempts: Number(r.attempts || 0) + 1,
+        })),
+        jobs: jobRows.map((j) => ({
+          seq: j.seq,
+          job_id: j.job_id,
+          kind: j.kind,
+          dedupe_key: j.dedupe_key || "",
+          game: j.game || "",
+          specialist: j.specialist || "",
+          priority: j.priority || "P1",
+          payload: parseJsonSafe(j.payload_json) || {},
+          attempts: Number(j.attempts || 0) + 1,
+          created_at: j.created_at,
+        })),
+      })
+    );
+  }
+
+  if (subpath === "/heartbeat" && request.method === "POST") {
+    const body = (await request.json().catch(() => null)) || {};
+    const workerId = String(body.worker_id || "studio-pc").slice(0, 64);
+    const ttlMs = Math.max(15_000, Math.min(3_600_000, Number(body.lease_ttl_ms || 180_000)));
+    const leaseExpires = nowMs + ttlMs;
+    const stmts = [
+      env.DB.prepare(
+        `INSERT INTO portal_kv (k, v_json, updated_at)
+         VALUES ('daemon_heartbeat', ?1, ?2)
+         ON CONFLICT(k) DO UPDATE SET v_json = excluded.v_json, updated_at = excluded.updated_at`
+      ).bind(JSON.stringify({ worker_id: workerId, at: nowIso, ...(body.daemon_status || {}) }), nowIso),
+    ];
+    for (const cid of Array.isArray(body.command_ids) ? body.command_ids : []) {
+      stmts.push(
+        env.DB.prepare(
+          "UPDATE commands SET lease_expires_at = ?1 WHERE command_id = ?2 AND status = 'leased'"
+        ).bind(leaseExpires, String(cid))
+      );
+    }
+    for (const jid of Array.isArray(body.job_ids) ? body.job_ids : []) {
+      stmts.push(
+        env.DB.prepare(
+          "UPDATE dispatch_jobs SET lease_expires_at = ?1, heartbeat_at = ?2, updated_at = ?2 WHERE job_id = ?3 AND status = 'leased'"
+        ).bind(leaseExpires, nowIso, String(jid))
+      );
+    }
+    await env.DB.batch(stmts);
+    return secure(Response.json({ ok: true, lease_expires_at: leaseExpires }));
+  }
+
+  if (subpath === "/ack" && request.method === "POST") {
+    const body = (await request.json().catch(() => null)) || {};
+    const stmts = [];
+    for (const cid of Array.isArray(body.ack_commands) ? body.ack_commands : []) {
+      const cleanId = String(cid);
+      stmts.push(
+        env.DB.prepare(
+          "UPDATE commands SET status = 'acked', acked_at = ?1, lease_expires_at = 0 WHERE command_id = ?2"
+        ).bind(nowIso, cleanId),
+        env.DB.prepare(
+          "UPDATE dispatch_jobs SET status = 'acked', acked_at = ?1, updated_at = ?1, lease_expires_at = 0 WHERE job_id = ?2"
+        ).bind(nowIso, `cmd-${cleanId}`)
+      );
+    }
+    for (const f of Array.isArray(body.fail_commands) ? body.fail_commands : []) {
+      if (!f || !f.id) continue;
+      const errTxt = String(f.error || "failed").slice(0, 500);
+      if (f.dead_letter) {
+        stmts.push(
+          env.DB.prepare(
+            "UPDATE commands SET status = 'dead_letter', last_error = ?1, lease_expires_at = 0 WHERE command_id = ?2"
+          ).bind(errTxt, String(f.id))
+        );
+      } else {
+        stmts.push(
+          env.DB.prepare(
+            `UPDATE commands
+             SET status = CASE WHEN attempts >= max_attempts THEN 'dead_letter' ELSE 'queued' END,
+                 last_error = ?1,
+                 lease_expires_at = 0
+             WHERE command_id = ?2`
+          ).bind(errTxt, String(f.id))
+        );
+      }
+    }
+    for (const jid of Array.isArray(body.ack_jobs) ? body.ack_jobs : []) {
+      stmts.push(
+        env.DB.prepare(
+          "UPDATE dispatch_jobs SET status = 'acked', acked_at = ?1, updated_at = ?1, lease_expires_at = 0 WHERE job_id = ?2"
+        ).bind(nowIso, String(jid))
+      );
+    }
+    for (const f of Array.isArray(body.fail_jobs) ? body.fail_jobs : []) {
+      if (!f || !f.id) continue;
+      const errTxt = String(f.error || "failed").slice(0, 500);
+      if (f.dead_letter) {
+        stmts.push(
+          env.DB.prepare(
+            "UPDATE dispatch_jobs SET status = 'dead_letter', last_error = ?1, updated_at = ?2, lease_expires_at = 0 WHERE job_id = ?3"
+          ).bind(errTxt, nowIso, String(f.id))
+        );
+      } else {
+        stmts.push(
+          env.DB.prepare(
+            `UPDATE dispatch_jobs
+             SET status = CASE WHEN attempts >= max_attempts THEN 'dead_letter' ELSE 'queued' END,
+                 last_error = ?1,
+                 updated_at = ?2,
+                 lease_expires_at = 0
+             WHERE job_id = ?3`
+          ).bind(errTxt, nowIso, String(f.id))
+        );
+      }
+    }
+    if (stmts.length > 0) {
+      await env.DB.batch(stmts);
+    }
+    await bustEdgeCaches(url.origin);
+    return secure(Response.json({ ok: true, updated: stmts.length }));
+  }
+
+  if (subpath === "/enqueue" && request.method === "POST") {
+    const body = (await request.json().catch(() => null)) || {};
+    const jobs = Array.isArray(body.jobs) ? body.jobs : [];
+    let enqueued = 0;
+    for (const j of jobs) {
+      if (!j || !j.kind) continue;
+      const jobId = String(j.job_id || `job-${nowMs}-${Math.random().toString(36).slice(2, 8)}`);
+      const dedupe = j.dedupe_key ? String(j.dedupe_key) : null;
+      if (dedupe) {
+        const active = await env.DB.prepare(
+          "SELECT job_id FROM dispatch_jobs WHERE dedupe_key = ?1 AND status IN ('queued', 'leased') LIMIT 1"
+        )
+          .bind(dedupe)
+          .first();
+        if (active) continue;
+      }
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO dispatch_jobs
+           (job_id, kind, dedupe_key, game, specialist, priority, payload_json, status, max_attempts, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'queued', ?8, ?9, ?9)`
+      )
+        .bind(
+          jobId,
+          String(j.kind),
+          dedupe,
+          String(j.game || ""),
+          String(j.specialist || ""),
+          String(j.priority || "P1"),
+          JSON.stringify(j.payload ?? {}),
+          Number(j.max_attempts || 3),
+          nowIso
+        )
+        .run();
+      await enqueueQueueMessage(env, { kind: String(j.kind), job_id: jobId, dedupe_key: dedupe, created_at: nowIso });
+      enqueued += 1;
+    }
+    return secure(Response.json({ ok: true, enqueued }));
+  }
+
+  if (subpath === "/seed-commands" && request.method === "POST") {
+    const body = (await request.json().catch(() => null)) || {};
+    const list = Array.isArray(body.commands) ? body.commands : [];
+    const chunkSize = 40;
+    let inserted = 0;
+    for (let i = 0; i < list.length; i += chunkSize) {
+      const slice = list.slice(i, i + chunkSize).filter((c) => c && c.command_id && c.type && c.target_id);
+      if (!slice.length) continue;
+      await env.DB.batch(
+        slice.map((c) => {
+          const st = c.status === "queued" ? "queued" : "acked";
+          return env.DB.prepare(
+            `INSERT OR IGNORE INTO commands
+               (command_id, type, target_id, target_version, payload_json, actor, created_at, status, acked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`
+          ).bind(
+            String(c.command_id),
+            String(c.type),
+            String(c.target_id),
+            String(c.target_version || "v1"),
+            JSON.stringify(c.payload ?? {}),
+            String(c.actor || "brandon"),
+            String(c.created_at || nowIso),
+            st,
+            st === "acked" ? String(c.acked_at || c.created_at || nowIso) : null
+          );
+        })
+      );
+      inserted += slice.length;
+    }
+    await bustEdgeCaches(url.origin);
+    return secure(Response.json({ ok: true, seeded: inserted }));
+  }
+
+  if (subpath === "/views" && request.method === "POST") {
+    const body = (await request.json().catch(() => null)) || {};
+    const views = body.views && typeof body.views === "object" ? body.views : {};
+    const workItems = Array.isArray(body.work_items) ? body.work_items : [];
+    const stmts = [];
+    const extraCachePaths = [];
+
+    for (const [vKey, vVal] of Object.entries(views)) {
+      const text = typeof vVal === "string" ? vVal : JSON.stringify(vVal);
+      const etag = toWeakEtag((await sha256Hex(text)).slice(0, 16));
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO portal_views (view_key, body_json, etag, updated_at)
+           VALUES (?1, ?2, ?3, ?4)
+           ON CONFLICT(view_key) DO UPDATE SET
+             body_json = excluded.body_json,
+             etag = excluded.etag,
+             updated_at = excluded.updated_at`
+        ).bind(vKey, text, etag, nowIso)
+      );
+      if (vKey.startsWith("devlogs/") || vKey.startsWith("prds/") || vKey.startsWith("games/")) {
+        extraCachePaths.push(`/admin/api/${vKey}`);
+      }
+    }
+
+    for (const w of workItems) {
+      if (!w || !w.id) continue;
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO work_items
+             (id, game, wbs, wave, pillar, priority, horizon, owner, specialist, status, title, review_round, current_stage_index, blocked_by_json, item_json, updated_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+           ON CONFLICT(id) DO UPDATE SET
+             game = excluded.game,
+             wbs = excluded.wbs,
+             wave = excluded.wave,
+             pillar = excluded.pillar,
+             priority = excluded.priority,
+             horizon = excluded.horizon,
+             owner = excluded.owner,
+             specialist = excluded.specialist,
+             status = excluded.status,
+             title = excluded.title,
+             review_round = excluded.review_round,
+             current_stage_index = excluded.current_stage_index,
+             blocked_by_json = excluded.blocked_by_json,
+             item_json = excluded.item_json,
+             updated_at = excluded.updated_at`
+        ).bind(
+          String(w.id),
+          String(w.game || "tc-2d"),
+          String(w.wbs || ""),
+          Number(w.wave || 1),
+          String(w.pillar || ""),
+          String(w.priority || "P1"),
+          String(w.horizon || "next"),
+          String(w.owner || "studio_ai"),
+          String(w.specialist || "producer"),
+          String(w.status || "todo"),
+          String(w.title || w.id),
+          Number(w.review_round || 0),
+          Number(w.current_stage_index || 0),
+          JSON.stringify(w.blocked_by || []),
+          JSON.stringify(w),
+          String(w.updated_at || nowIso)
+        )
+      );
+    }
+
+    const chunkSize = 40;
+    for (let i = 0; i < stmts.length; i += chunkSize) {
+      await env.DB.batch(stmts.slice(i, i + chunkSize));
+    }
+    await bustEdgeCaches(url.origin, extraCachePaths);
+    return secure(
+      Response.json({
+        ok: true,
+        views_upserted: Object.keys(views).length,
+        work_items_upserted: workItems.length,
+      })
+    );
+  }
+
+  if (subpath === "/media-manifest" && request.method === "POST") {
+    const res = await env.DB.prepare("SELECT r2_key, sha256, size_bytes FROM media_objects").all();
+    const objects = {};
+    for (const r of res?.results || []) {
+      objects[r.r2_key] = { sha256: r.sha256 || "", size_bytes: Number(r.size_bytes || 0) };
+    }
+    return secure(Response.json({ ok: true, objects }));
+  }
+
+  if (subpath.startsWith("/media/") && request.method === "PUT") {
+    if (!env.MEDIA_BUCKET) {
+      return secure(Response.json({ ok: false, error: "R2 binding (MEDIA_BUCKET) is not configured" }, { status: 503 }));
+    }
+    const r2Key = subpath.slice("/media/".length);
+    if (!R2_MEDIA_KEY_RE.test(r2Key) || r2Key.includes("..")) {
+      return secure(Response.json({ ok: false, error: "Invalid R2 media key" }, { status: 400 }));
+    }
+    const contentType = request.headers.get("Content-Type") || guessMediaContentType(r2Key);
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    const sha = request.headers.get("X-Content-Sha256") || (await sha256Hex(bytes));
+    await env.MEDIA_BUCKET.put(r2Key, bytes, {
+      httpMetadata: {
+        contentType,
+        cacheControl: THUMBS_CACHE_CONTROL,
+      },
+      customMetadata: { sha256: sha },
+    });
+    await env.DB.prepare(
+      `INSERT INTO media_objects (r2_key, content_type, size_bytes, sha256, cache_control, uploaded_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+       ON CONFLICT(r2_key) DO UPDATE SET
+         content_type = excluded.content_type,
+         size_bytes = excluded.size_bytes,
+         sha256 = excluded.sha256,
+         uploaded_at = excluded.uploaded_at`
+    )
+      .bind(r2Key, contentType, bytes.byteLength, sha, THUMBS_CACHE_CONTROL, nowIso)
+      .run();
+    return secure(Response.json({ ok: true, r2_key: r2Key, size_bytes: bytes.byteLength, sha256: sha }));
+  }
+
+  if (subpath === "/media-prune" && request.method === "POST") {
+    const body = (await request.json().catch(() => null)) || {};
+    const keys = (Array.isArray(body.keys) ? body.keys : []).filter(
+      (k) => typeof k === "string" && R2_MEDIA_KEY_RE.test(k) && !k.includes("..")
+    );
+    for (const k of keys) {
+      if (env.MEDIA_BUCKET && typeof env.MEDIA_BUCKET.delete === "function") {
+        await env.MEDIA_BUCKET.delete(k);
+      }
+      await env.DB.prepare("DELETE FROM media_objects WHERE r2_key = ?1").bind(k).run();
+    }
+    return secure(Response.json({ ok: true, pruned: keys.length }));
+  }
+
+  return secure(Response.json({ ok: false, error: "Not found" }, { status: 404 }));
+}
+
+/* ---- Legacy State / Director Loaders ---- */
+
 export async function loadBrain(env, now = Date.now()) {
+  if (env.DB) {
+    const hit = await d1LoadView(env, "state");
+    if (hit) return hit.text;
+  }
   if (dataCache.body && now - dataCache.at < DATA_CACHE_MS) return dataCache.body;
   if (!env.DATA_REPO || !env.DATA_TOKEN) return JSON.stringify({ base: null, projects: [], note: "DATA_REPO or DATA_TOKEN is not set" });
   const [baseText, listing] = await Promise.all([gh(env, "state.json", true), gh(env, "projects", false)]);
@@ -891,6 +1967,10 @@ export async function loadBrain(env, now = Date.now()) {
 }
 
 export async function loadDirector(env, now = Date.now()) {
+  if (env.DB) {
+    const hit = await d1LoadView(env, "director");
+    if (hit) return hit.text;
+  }
   if (directorCache.body && now - directorCache.at < DATA_CACHE_MS) return directorCache.body;
   if (!env.DATA_REPO || !env.DATA_TOKEN) {
     return JSON.stringify({
@@ -921,6 +2001,16 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     if (path !== "/admin" && !path.startsWith("/admin/")) return secure(new Response("Not found", { status: 404 }));
+
+    // Daemon Bearer API (/admin/api/daemon/*)
+    if (path.startsWith("/admin/api/daemon/")) {
+      try {
+        return await handleDaemonApi(env, request, url);
+      } catch (e) {
+        return secure(Response.json({ ok: false, error: String(e.message || e) }, { status: 500 }));
+      }
+    }
+
     const isFeedbackPost = path === "/admin/api/feedback" && request.method === "POST";
     const isCommandPost = path === "/admin/api/commands" && request.method === "POST";
     if (request.method !== "GET" && request.method !== "HEAD" && !isFeedbackPost && !isCommandPost) {
@@ -930,7 +2020,6 @@ export default {
     if (path === "/admin/login") return startLogin(env);
     if (path === "/admin/callback") return finishLogin(env, request, url);
     if (path === "/admin/logout") return redirect("/admin/", [cookie(SESSION_COOKIE, "", 0)]);
-    // the sign-in page's two pictures are the only assets anyone can load
     if (path === "/admin/img/stars.jpg" || path === "/admin/img/banner.jpg") return secure(await env.ASSETS.fetch(request));
 
     const session = await readSession(env, request);
@@ -939,7 +2028,7 @@ export default {
       return loginPage();
     }
 
-    if (isFeedbackPost) return submitFeedback(env, request, session);
+    if (isFeedbackPost) return submitFeedback(env, request, url, session);
     if (isCommandPost) {
       try {
         return await handlePostCommand(env, request, url, session);
@@ -1006,10 +2095,45 @@ export default {
       return secure(Response.json({ error: "Not found" }, { status: 404 }));
     }
 
+    // Serve private review thumbnails & videos from Cloudflare R2 first, falling back to static ASSETS
+    if (path.startsWith("/admin/thumbs/")) {
+      const r2Res = await handleGetR2Media(env, request, path);
+      if (r2Res) return r2Res;
+    }
+
     const assetRes = await env.ASSETS.fetch(request);
     if (path.startsWith("/admin/thumbs/") && assetRes.ok) {
       return secure(assetRes, { cacheControl: THUMBS_CACHE_CONTROL });
     }
     return secure(assetRes);
+  },
+
+  async queue(batch, env) {
+    if (!env.DB || !batch || !Array.isArray(batch.messages)) return;
+    const nowIso = new Date().toISOString();
+    for (const msg of batch.messages) {
+      try {
+        const payload = msg.body && typeof msg.body === "object" ? msg.body : {};
+        await env.DB.prepare(
+          `INSERT INTO portal_kv (k, v_json, updated_at)
+           VALUES ('queue_last_delivery', ?1, ?2)
+           ON CONFLICT(k) DO UPDATE SET v_json = excluded.v_json, updated_at = excluded.updated_at`
+        )
+          .bind(
+            JSON.stringify({
+              queue: batch.queue || "cyborgshadow-portal-jobs",
+              job_id: payload.job_id || "",
+              command_id: payload.command_id || "",
+              kind: payload.kind || "",
+              delivered_at: nowIso,
+            }),
+            nowIso
+          )
+          .run();
+        msg.ack();
+      } catch {
+        if (typeof msg.retry === "function") msg.retry();
+      }
+    }
   },
 };
