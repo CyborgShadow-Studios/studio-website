@@ -87,12 +87,6 @@
 
   const REVIEW_FILTERS = [
     { id: "needs_review", label: "Needs Review" },
-    { id: "decisions", label: "Decisions" },
-    { id: "all", label: "All" },
-    { id: "story_art", label: "Story Art" },
-    { id: "ores", label: "Ores & Shaders" },
-    { id: "devblogs", label: "Devblogs" },
-    { id: "video_audio", label: "Video/Audio" },
   ];
 
   const ASSET_REUSE_FILTERS = [
@@ -966,10 +960,14 @@
       if (latestCmd) {
         const cmdTs = String(latestCmd.created_at || "");
         const resubTs = String(it.resubmitted_at || "");
+        const cmdVhash = String(latestCmd.payload?.version_hash || latestCmd.target_version || "");
+        const curVhash = String(it.version_hash || "");
+        const hashAdvanced =
+          Boolean(curVhash && cmdVhash && cmdVhash !== "v1" && cmdVhash !== curVhash) &&
+          latestCmd.sync_state !== "saving";
         const isResubmitted =
           (latestCmd.type === "REQUEST_CHANGES" || latestCmd.type === "COMMENT") &&
-          Boolean(resubTs && (!cmdTs || resubTs > cmdTs)) &&
-          latestCmd.sync_state !== "pending";
+          (hashAdvanced || (Boolean(resubTs && (!cmdTs || resubTs > cmdTs)) && latestCmd.sync_state !== "saving"));
         if (!isResubmitted) {
           syncState = latestCmd.sync_state;
           if (latestCmd.type === "APPROVE" || latestCmd.type === "APPROVE_GATE") {
@@ -1053,6 +1051,50 @@
         sync_state: latest ? latest.sync_state : null,
         suggested_reply: String(c.suggested_reply || ""),
         thread_url: String(c.thread_url || c.url || ""),
+      };
+    });
+  }
+
+  function normalizeSocialCalendar(view) {
+    const raw = (view && (view.queue || view.calendar)) || [];
+    return raw.map((post) => {
+      const pid = String(post.id || "");
+      const baseSt = String(post.status || "Scheduled");
+      const baseLow = baseSt.toLowerCase();
+      const isLive = baseLow.includes("published") || baseLow.includes("live");
+      const latest = pid
+        ? getLatestCommandFor(pid, new Set(["APPROVE", "APPROVE_GATE", "REQUEST_CHANGES", "COMMENT"]))
+        : null;
+      let statusLabel = baseSt;
+      let syncState = null;
+      if (!isLive && latest) {
+        syncState = latest.sync_state;
+        if (latest.type === "APPROVE" || latest.type === "APPROVE_GATE") {
+          statusLabel = "Approved · Scheduled";
+        } else if (latest.type === "REQUEST_CHANGES" || latest.type === "COMMENT") {
+          statusLabel = "Changes Requested";
+        }
+      } else if (!isLive) {
+        if (baseLow === "approved" || baseLow.includes("approved")) {
+          statusLabel = "Approved · Scheduled";
+        } else if (baseLow === "needs_edit" || baseLow === "needs_changes" || baseLow.includes("changes requested")) {
+          statusLabel = "Changes Requested";
+        } else if (baseLow === "pending_review" || baseLow === "awaiting_review" || baseLow === "needs review") {
+          statusLabel = "Needs Review";
+        }
+      } else {
+        statusLabel = "Published (LIVE)";
+      }
+      const stLow = statusLabel.toLowerCase();
+      return {
+        ...post,
+        id: pid,
+        status: statusLabel,
+        isLive,
+        isApproved: stLow.includes("approved"),
+        isNeedsChanges: stLow.includes("changes requested") || stLow.includes("needs_edit"),
+        isNeedsReview: stLow === "needs review" || baseLow === "pending_review" || baseLow === "awaiting_review",
+        sync_state: syncState,
       };
     });
   }
@@ -1457,15 +1499,13 @@
       state.pendingNavigationAction = null;
       if (act.type === "review_item") {
         const items = normalizeReviewItems(state.views.review);
-        const found = items.find((i) => i.target_id === act.id || i.id === act.id || i.asset_id === act.id);
-        if (found) {
+        const found = items.find((i) => i.target_id === act.id || i.id === act.id || i.asset_id === act.id || i.work_item_id === act.id);
+        if (found && found.isPending) {
           state.pendingScrollSelector = `[data-review-card="${CSS.escape(found.target_id)}"]`;
-          if (!act.explicitFilter && !found.isPending && state.reviewFilter === "needs_review") {
-            state.reviewFilter = "all";
-            renderReview();
-          }
+          if (act.inspect) inspectReviewItemById(found.id);
+        } else if (found && !found.isPending) {
+          showToast(found.status === "approved" ? "Already approved & promoted to canon" : "Item is currently in AI Studio rework queue");
         }
-        if (act.inspect) inspectReviewItemById(act.id);
       } else if (act.type === "social_comment") {
         const comments = normalizeComments(state.views.socials);
         const found = comments.find((c) => String(c.id) === String(act.id));
@@ -2148,11 +2188,18 @@
       dominoChips.push(`<span class="domino-chip domino-standalone">⚡ Standalone</span>`);
     }
     if (isBlocked && openBlockers.length) {
-      const firstBlocker = openBlockers[0];
+      const reviewBlocker = openBlockers.find((b) => String(b.status || "").toLowerCase() === "pending_review");
+      const firstBlocker = reviewBlocker || openBlockers[0];
       const blockerWbs = openBlockers.map((b) => b.wbs || b.id).join(", ");
-      dominoChips.push(
-        `<button type="button" class="domino-chip domino-blocked" data-jump-wbs="${esc(gKey)}" data-wbs-node-id="${esc(firstBlocker.id)}" title="Jump to upstream blocker ${esc(firstBlocker.title || firstBlocker.id)}">⏳ Blocked by ${esc(blockerWbs)} ↗</button>`
-      );
+      if (reviewBlocker) {
+        dominoChips.push(
+          `<button type="button" class="domino-chip domino-blocked" data-action-target="#review?item=${esc(reviewBlocker.id)}" title="Awaiting your review on ${esc(reviewBlocker.title || reviewBlocker.id)}">👀 Awaiting Review: ${esc(blockerWbs)} ›</button>`
+        );
+      } else {
+        dominoChips.push(
+          `<button type="button" class="domino-chip domino-blocked" data-jump-wbs="${esc(gKey)}" data-wbs-node-id="${esc(firstBlocker.id)}" title="Jump to upstream blocker ${esc(firstBlocker.title || firstBlocker.id)}">⏳ Blocked by ${esc(blockerWbs)} ↗</button>`
+        );
+      }
     }
     if (item.on_critical_path) {
       dominoChips.push(`<span class="domino-chip domino-critical">Critical Path</span>`);
@@ -3400,87 +3447,75 @@
       return;
     }
 
+    state.reviewFilter = "needs_review";
     const pausedSet = getPausedGameSet();
     const allItems = normalizeReviewItems(view);
     const allDecisions = normalizePrdDecisions(view);
-    const pausedItemCount = allItems.filter((i) => isOnlyPausedGames(i.game, i.id, pausedSet)).length
-      + allDecisions.filter((d) => isOnlyPausedGames(d.game, d.id, pausedSet)).length;
+    const pausedPendingCount =
+      allItems.filter((i) => i.isPending && isOnlyPausedGames(i.game, i.id, pausedSet)).length +
+      allDecisions.filter((d) => d.isOpen && isOnlyPausedGames(d.game, d.id, pausedSet)).length;
     const hidePaused = pausedSet.size > 0 && state.hidePausedReviews;
     const items = hidePaused ? allItems.filter((i) => !isOnlyPausedGames(i.game, i.id, pausedSet)) : allItems;
     const decisions = hidePaused ? allDecisions.filter((d) => !isOnlyPausedGames(d.game, d.id, pausedSet)) : allDecisions;
     const openDecs = decisions.filter((d) => d.isOpen);
-    const pendingCount = items.filter((i) => i.isPending).length + openDecs.length;
-
-    const visibleDecisions =
-      state.reviewFilter === "decisions"
-        ? decisions
-        : state.reviewFilter === "needs_review"
-        ? openDecs
-        : state.reviewFilter === "all"
-        ? decisions
-        : [];
-
-    const filtered =
-      state.reviewFilter === "decisions"
-        ? []
-        : items.filter((it) => {
-            if (state.reviewFilter === "needs_review") return it.isPending;
-            if (state.reviewFilter === "all") return true;
-            return it.bucket === state.reviewFilter;
-          });
+    const pendingItems = items.filter((i) => i.isPending);
+    const pendingCount = pendingItems.length + openDecs.length;
+    const reworkQueue = Array.isArray(view.rework_queue) ? view.rework_queue : [];
 
     panel.innerHTML = `
-      <div class="filter-strip" role="tablist" aria-label="Review Filters">
-        ${REVIEW_FILTERS.map((f) => {
-          const count =
-            f.id === "needs_review"
-              ? pendingCount
-              : f.id === "decisions"
-              ? decisions.length
-              : f.id === "all"
-              ? items.length + decisions.length
-              : items.filter((i) => i.bucket === f.id).length;
-          return `
-            <button type="button" class="filter-pill ${state.reviewFilter === f.id ? "active" : ""}" data-review-filter="${esc(f.id)}">
-              <span>${esc(f.label)}</span>
-              <span class="mono small">(${count})</span>
-            </button>
-          `;
-        }).join("")}
-        ${pausedSet.size > 0 && pausedItemCount > 0 ? `
-          <button type="button" class="filter-pill ${hidePaused ? "active" : ""}" data-toggle-hide-paused="1" style="margin-left:auto;" title="Toggle items belonging solely to paused games">
-            <span>${hidePaused ? `⏸ Hiding paused (${pausedItemCount})` : `Show active only (${pausedItemCount} paused)`}</span>
+      <div class="section-head" style="margin-bottom:10px;">
+        <div class="pill-row" style="align-items:center;">
+          <h2 style="margin:0;">Needs Review (${pendingCount})</h2>
+          <span class="small muted">Approved items promote to Canon · Returned items move to AI Studio</span>
+        </div>
+        ${pausedSet.size > 0 && pausedPendingCount > 0 ? `
+          <button type="button" class="filter-pill ${hidePaused ? "active" : ""}" data-toggle-hide-paused="1" title="Toggle items belonging solely to paused games">
+            <span>${hidePaused ? `⏸ Hiding paused (${pausedPendingCount})` : `Show active only (${pausedPendingCount} paused)`}</span>
           </button>
         ` : ""}
       </div>
 
       ${
-        visibleDecisions.length
+        reworkQueue.length
           ? `
-          <div class="section-head">
-            <h2>PRD Executive Decisions (${visibleDecisions.length})</h2>
-            <span class="small muted">1-tap choice syncs to brain-data &amp; publish_portal</span>
-          </div>
-          <div class="review-grid">
-            ${visibleDecisions.map(renderDecisionCardHtml).join("")}
+          <div class="card" style="padding:10px 14px;margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;border-color:rgba(245,158,11,0.35);">
+            <div class="small">
+              <strong style="color:var(--amber-bright);">🔄 ${reworkQueue.length} returned item${reworkQueue.length === 1 ? "" : "s"} rebuilding in AI Studio</strong>
+              <span class="muted"> — ${esc(reworkQueue.slice(0, 4).map((r) => r.id).join(", "))}${reworkQueue.length > 4 ? "…" : ""} (will re-enter here once a new round is ready)</span>
+            </div>
+            <button type="button" class="btn btn-sm btn-ghost" data-action-target="#pulse">View on Pulse ›</button>
           </div>
         `
           : ""
       }
 
       ${
-        filtered.length
+        openDecs.length
           ? `
-          ${visibleDecisions.length ? `<div class="section-head"><h2>Visual, Video &amp; Copy Review (${filtered.length})</h2></div>` : ""}
+          <div class="section-head">
+            <h2>PRD Executive Decisions (${openDecs.length})</h2>
+            <span class="small muted">1-tap choice syncs to brain-data &amp; publish_portal</span>
+          </div>
           <div class="review-grid">
-            ${filtered.map((item) => renderReviewCardHtml(item)).join("")}
+            ${openDecs.map(renderDecisionCardHtml).join("")}
           </div>
         `
-          : visibleDecisions.length
+          : ""
+      }
+
+      ${
+        pendingItems.length
+          ? `
+          ${openDecs.length ? `<div class="section-head"><h2>Visual, Video &amp; Copy Review (${pendingItems.length})</h2></div>` : ""}
+          <div class="review-grid">
+            ${pendingItems.map((item) => renderReviewCardHtml(item)).join("")}
+          </div>
+        `
+          : openDecs.length
           ? ""
-          : `<div class="card"><div style="font-weight:700;">Queue Clear</div><div class="small muted">No items match "${esc(
-              REVIEW_FILTERS.find((f) => f.id === state.reviewFilter)?.label || ""
-            )}". Switch to All to inspect past approvals.</div></div>`
+          : `<div class="card"><div style="font-weight:700;">Inbox Zero</div><div class="small muted">Nothing is waiting on your review right now.${
+              reworkQueue.length ? ` ${reworkQueue.length} returned item${reworkQueue.length === 1 ? " is" : "s are"} actively rebuilding in AI Studio.` : ""
+            }</div></div>`
       }
     `;
   }
@@ -3599,25 +3634,63 @@
            </div>
          </div>`;
 
+    const attachments = Array.isArray(item.attachments) ? item.attachments : [];
+    const attachmentsHtml =
+      attachments.length > 1
+        ? `
+          <div style="display:flex;gap:8px;overflow-x:auto;padding:8px 12px 0;">
+            ${attachments
+              .map(
+                (att, idx) => `
+                <button type="button" class="btn btn-sm btn-ghost" data-inspect-attachment="${esc(item.id)}" data-att-idx="${idx}" style="display:flex;align-items:center;gap:6px;padding:4px 8px;flex:0 0 auto;border:1px solid rgba(255,255,255,0.12);" title="Inspect ${esc(att.label || `Sheet ${idx + 1}`)}">
+                  ${
+                    att.thumb_url
+                      ? `<img src="${esc(att.thumb_url)}" alt="" style="width:36px;height:24px;object-fit:cover;border-radius:4px;" loading="lazy" />`
+                      : `<span>${att.kind === "video" ? "🎬" : "🖼️"}</span>`
+                  }
+                  <span class="small mono">${esc((att.label || `Sheet ${idx + 1}`).slice(0, 26))}</span>
+                </button>
+              `
+              )
+              .join("")}
+          </div>
+        `
+        : "";
+
+    const contextSnippet = String(item.generation_context || item.copy_preview || "").trim();
+    const hasProposalDoc = Boolean(item.draft_api_slug && item.target_type !== "devblog");
+
     return `
       <article class="review-card ${cardCls}" data-review-card="${esc(item.target_id)}">
         ${mediaHtml}
+        ${attachmentsHtml}
         <div class="review-body">
           <div class="pill-row">
             ${spoilerPill}
             <span class="pill pill-muted">${esc(item.provenance)}</span>
             ${statusPill}
+            ${item.review_round > 1 ? `<span class="pill pill-blue mono">Round ${esc(item.review_round)}</span>` : ""}
             ${itemPins.length ? `<span class="pill pill-amber">📌 ${itemPins.length}</span>` : ""}
             ${renderSyncStatusBadge(item.sync_state)}
           </div>
           <div>
             <h3 class="card-title">${esc(item.title)}</h3>
             ${item.subtitle ? `<div class="small muted">${esc(item.subtitle)}</div>` : ""}
+            ${
+              contextSnippet
+                ? `<div class="small" style="margin-top:6px;padding:6px 8px;border-radius:6px;background:rgba(255,255,255,0.04);border-left:2px solid var(--amber);color:var(--text-muted);"><strong>Scene / Copy Context:</strong> ${esc(contextSnippet)}</div>`
+                : ""
+            }
             ${item.note ? `<div class="small" style="color:var(--amber-bright);margin-top:4px;">Note: ${esc(item.note)}</div>` : ""}
           </div>
+          ${
+            hasProposalDoc
+              ? `<div class="btn-row" style="margin-bottom:4px;"><button type="button" class="btn btn-sm btn-ghost" style="width:100%;" data-read-review-proposal="${esc(item.id)}">📄 Read Full Copy / Proposal</button></div>`
+              : ""
+          }
           <div class="btn-row-3">
-            <button type="button" class="btn btn-sm" data-inspect-review="${esc(item.id)}">${item.video_url ? "📌 Inspect" : "Inspect"}</button>
-            <button type="button" class="btn btn-sm btn-green" data-approve-review="${esc(item.target_id)}">Approve</button>
+            <button type="button" class="btn btn-sm" data-inspect-review="${esc(item.id)}">${item.video_url ? "📌 Inspect" : item.target_type === "devblog" ? "📖 Read" : "Inspect"}</button>
+            <button type="button" class="btn btn-sm btn-green" data-approve-review="${esc(item.target_id)}" data-version-hash="${esc(item.version_hash || "v1")}">Approve</button>
             <button type="button" class="btn btn-sm ${isFeedbackOpen ? "btn-amber" : ""}" data-toggle-feedback="${esc(item.target_id)}">Feedback</button>
           </div>
           ${
@@ -3626,8 +3699,8 @@
               <div class="feedback-drawer">
                 <textarea placeholder="Write direction / approval notes or revision feedback (auto-saved)…" data-draft-id="${esc(item.target_id)}">${esc(draftText)}</textarea>
                 <div class="btn-row">
-                  <button type="button" class="btn btn-sm btn-green" style="flex:1;" data-approve-with-note="${esc(item.target_id)}">Approve w/ Note</button>
-                  <button type="button" class="btn btn-sm btn-red" style="flex:1;" data-send-back="${esc(item.target_id)}">Send Back</button>
+                  <button type="button" class="btn btn-sm btn-green" style="flex:1;" data-approve-with-note="${esc(item.target_id)}" data-version-hash="${esc(item.version_hash || "v1")}">Approve w/ Note</button>
+                  <button type="button" class="btn btn-sm btn-red" style="flex:1;" data-send-back="${esc(item.target_id)}" data-version-hash="${esc(item.version_hash || "v1")}">Send Back</button>
                 </div>
               </div>
             `
@@ -4050,7 +4123,7 @@
       { views: 0, downloads: 0, wishlists: 0, followers: 0, likes: 0, reposts: 0, replies: 0 }
     );
 
-    const queue = view.queue || view.calendar || [];
+    const queue = normalizeSocialCalendar(view);
     const visibleQueue = state.showAllCalendar ? queue : queue.slice(0, 7);
 
     const articles =
@@ -4168,24 +4241,30 @@
       <div class="list-stack">
         ${visibleQueue
           .map((post) => {
-            const isLive = String(post.status || "").toLowerCase().includes("published") || String(post.status || "").toLowerCase().includes("live");
+            const pillCls = post.isLive || post.isApproved ? "pill-green" : post.isNeedsChanges ? "pill-red" : "pill-amber";
             return `
               <div class="list-item" data-social-post="${esc(post.id)}">
                 <div class="list-item-row">
-                  <span class="pill pill-muted">Day ${esc(post.day || post.n || "")}</span>
-                  ${
-                    isLive
-                      ? `<span class="pill pill-green">Published (LIVE)</span>`
-                      : `<span class="pill pill-amber">${esc(post.status || "Scheduled")}</span>`
-                  }
+                  <div class="pill-row">
+                    <span class="pill pill-muted">Day ${esc(post.day || post.n || "")}</span>
+                    <span class="pill ${pillCls}">${esc(post.status || "Scheduled")}</span>
+                    ${post.sync_state ? renderSyncStatusBadge(post.sync_state) : ""}
+                  </div>
                 </div>
                 <strong style="font-size:14px;">${esc(post.title)}</strong>
                 <div class="small muted">${esc(post.scheduled_for || "")} · ${esc((post.platforms || []).join(", "))}</div>
-                ${
-                  post.devlog_body || post.body
-                    ? `<div class="btn-row"><button type="button" class="btn btn-sm" data-read-social-day="${esc(post.id)}">Read Post</button></div>`
-                    : ""
-                }
+                <div class="btn-row">
+                  ${
+                    post.devlog_body || post.body
+                      ? `<button type="button" class="btn btn-sm" data-read-social-day="${esc(post.id)}">Read Post</button>`
+                      : ""
+                  }
+                  ${
+                    !post.isLive && !post.isApproved
+                      ? `<button type="button" class="btn btn-sm btn-green" data-approve-social-day="${esc(post.id)}">Approve</button>`
+                      : ""
+                  }
+                </div>
               </div>
             `;
           })
@@ -6462,6 +6541,53 @@
       }
 
       // Review card actions
+      const inspectAtt = ev.target.closest("[data-inspect-attachment]");
+      if (inspectAtt && state.views.review) {
+        const itemId = inspectAtt.dataset.inspectAttachment;
+        const attIdx = Number(inspectAtt.dataset.attIdx || 0);
+        const norm = normalizeReviewItems(state.views.review);
+        const item = norm.find((i) => i.id === itemId || i.target_id === itemId);
+        const att = item && Array.isArray(item.attachments) ? item.attachments[attIdx] : null;
+        if (item && att) {
+          openLightboxModal({
+            targetId: item.target_id,
+            pinTargetId: att.asset_id || item.asset_id || item.target_id,
+            altTargetIds: [item.target_id, item.id, att.asset_id, item.asset_id].filter(Boolean),
+            targetType: item.target_type || "asset",
+            title: `${item.title} — ${att.label || `Sheet ${attIdx + 1}`}`,
+            subtitle: item.subtitle || item.provenance || "",
+            generationContext: String(item.generation_context || ""),
+            resubmittedAt: String(item.resubmitted_at || ""),
+            versionHash: String(att.version_hash || item.version_hash || ""),
+            fullUrl: att.full_url || att.thumb_url || "",
+            thumbUrl: att.thumb_url || "",
+            videoUrl: att.video_url || "",
+            spoilerClass: item.spoiler_class,
+            basePins: item.pins,
+          });
+        }
+        return;
+      }
+
+      const readProposalBtn = ev.target.closest("[data-read-review-proposal]");
+      if (readProposalBtn && state.views.review) {
+        const itemId = readProposalBtn.dataset.readReviewProposal;
+        const norm = normalizeReviewItems(state.views.review);
+        const item = norm.find((i) => i.id === itemId || i.target_id === itemId);
+        if (item && item.draft_api_slug) {
+          openReaderModal({
+            targetId: item.target_id,
+            targetType: "proposal",
+            slug: item.draft_api_slug,
+            title: item.title,
+            metaBadgesHtml: `<span class="pill pill-blue">${esc(item.category)}</span><span>${esc(item.provenance)}</span>`,
+            markdown: item.draft_markdown || "",
+            fallbackBrief: item.subtitle || item.copy_preview || "",
+          });
+        }
+        return;
+      }
+
       const inspectRev = ev.target.closest("[data-inspect-review]");
       if (inspectRev) {
         inspectReviewItemById(inspectRev.dataset.inspectReview);
@@ -6471,6 +6597,7 @@
       const approveWithNoteBtn = ev.target.closest("[data-approve-with-note]");
       if (approveWithNoteBtn) {
         const tid = approveWithNoteBtn.dataset.approveWithNote;
+        const vHash = approveWithNoteBtn.dataset.versionHash || "v1";
         const card = approveWithNoteBtn.closest(".review-card");
         const ta = card ? card.querySelector("textarea") : null;
         const note = (ta ? ta.value : getDraft(tid)).trim();
@@ -6478,8 +6605,8 @@
         submitCommand({
           type: "APPROVE",
           target_id: tid,
-          target_version: "v1",
-          payload: { decision: "approved", ...(note ? { note } : {}) },
+          target_version: vHash,
+          payload: { decision: "approved", version_hash: vHash, ...(note ? { note } : {}) },
           clearDraftId: tid,
         });
         return;
@@ -6488,11 +6615,12 @@
       const approveRev = ev.target.closest("[data-approve-review]");
       if (approveRev) {
         const tid = approveRev.dataset.approveReview;
+        const vHash = approveRev.dataset.versionHash || "v1";
         submitCommand({
           type: "APPROVE",
           target_id: tid,
-          target_version: "v1",
-          payload: { decision: "approved" },
+          target_version: vHash,
+          payload: { decision: "approved", version_hash: vHash },
         });
         return;
       }
@@ -6509,6 +6637,7 @@
       const sendBackBtn = ev.target.closest("[data-send-back]");
       if (sendBackBtn) {
         const tid = sendBackBtn.dataset.sendBack;
+        const vHash = sendBackBtn.dataset.versionHash || "v1";
         const card = sendBackBtn.closest(".review-card");
         const ta = card ? card.querySelector("textarea") : null;
         const note = (ta ? ta.value : getDraft(tid)).trim();
@@ -6521,8 +6650,8 @@
         submitCommand({
           type: "REQUEST_CHANGES",
           target_id: tid,
-          target_version: "v1",
-          payload: { note },
+          target_version: vHash,
+          payload: { note, version_hash: vHash },
           clearDraftId: tid,
         });
         return;
@@ -6811,17 +6940,32 @@
         return;
       }
 
+      const approveSocialDay = ev.target.closest("[data-approve-social-day]");
+      if (approveSocialDay) {
+        const pid = approveSocialDay.dataset.approveSocialDay;
+        if (pid) {
+          submitCommand({
+            type: "APPROVE",
+            target_id: pid,
+            target_version: "v1",
+            payload: { decision: "approved", target_type: "social_post" },
+          });
+        }
+        return;
+      }
+
       const readSocialDay = ev.target.closest("[data-read-social-day]");
       if (readSocialDay) {
         const pid = readSocialDay.dataset.readSocialDay;
-        const queue = (state.views.socials && (state.views.socials.queue || state.views.socials.calendar)) || [];
+        const queue = normalizeSocialCalendar(state.views.socials);
         const post = queue.find((p) => String(p.id) === pid);
         if (post) {
           openReaderModal({
             targetId: String(post.id),
+            targetType: "social_post",
             slug: "",
             title: `Day ${post.day || post.n || ""}: ${post.title}`,
-            metaBadgesHtml: `<span class="pill pill-blue">${esc(post.scheduled_for || "")}</span>`,
+            metaBadgesHtml: `<span class="pill pill-blue">${esc(post.scheduled_for || "")}</span><span class="pill ${post.isLive || post.isApproved ? "pill-green" : "pill-amber"}">${esc(post.status)}</span>`,
             markdown: post.devlog_body || post.body || "",
             fallbackBrief: post.body || "",
           });
@@ -7009,11 +7153,15 @@
         return;
       }
       if (ev.target.closest("#lightbox-approve-btn") && state.modal?.kind === "lightbox") {
+        const tid = state.modal.targetId;
+        const vHash = state.modal.versionHash || "v1";
+        const tType = state.modal.targetType;
+        if (!state.modal.returnToCast) closeModal();
         submitCommand({
           type: "APPROVE",
-          target_id: state.modal.targetId,
-          target_version: "v1",
-          payload: { decision: "approved", target_type: state.modal.targetType },
+          target_id: tid,
+          target_version: vHash,
+          payload: { decision: "approved", target_type: tType, version_hash: vHash },
         });
         return;
       }
@@ -7024,32 +7172,40 @@
       }
       if (ev.target.closest("#lightbox-approve-note-btn") && state.modal?.kind === "lightbox") {
         const ta = $("#lightbox-feedback-input");
-        const note = (ta ? ta.value : getDraft(state.modal.targetId)).trim();
+        const tid = state.modal.targetId;
+        const vHash = state.modal.versionHash || "v1";
+        const tType = state.modal.targetType;
+        const note = (ta ? ta.value : getDraft(tid)).trim();
         state.modal.feedbackOpen = false;
+        if (!state.modal.returnToCast) closeModal();
         submitCommand({
           type: "APPROVE",
-          target_id: state.modal.targetId,
-          target_version: state.modal.versionHash || "v1",
-          payload: { decision: "approved", target_type: state.modal.targetType, ...(note ? { note } : {}) },
-          clearDraftId: state.modal.targetId,
+          target_id: tid,
+          target_version: vHash,
+          payload: { decision: "approved", target_type: tType, version_hash: vHash, ...(note ? { note } : {}) },
+          clearDraftId: tid,
         });
         return;
       }
       if (ev.target.closest("#lightbox-send-back-btn") && state.modal?.kind === "lightbox") {
         const ta = $("#lightbox-feedback-input");
-        const note = (ta ? ta.value : getDraft(state.modal.targetId)).trim();
+        const tid = state.modal.targetId;
+        const vHash = state.modal.versionHash || "v1";
+        const tType = state.modal.targetType;
+        const note = (ta ? ta.value : getDraft(tid)).trim();
         if (!note) {
           showToast("Write a brief note before sending back");
           if (ta) ta.focus();
           return;
         }
         state.modal.feedbackOpen = false;
+        if (!state.modal.returnToCast) closeModal();
         submitCommand({
           type: "REQUEST_CHANGES",
-          target_id: state.modal.targetId,
-          target_version: "v1",
-          payload: { note, target_type: state.modal.targetType },
-          clearDraftId: state.modal.targetId,
+          target_id: tid,
+          target_version: vHash,
+          payload: { note, target_type: tType, version_hash: vHash },
+          clearDraftId: tid,
         });
         return;
       }
@@ -7064,11 +7220,14 @@
         return;
       }
       if (ev.target.closest("#reader-approve-btn") && state.modal?.kind === "reader") {
+        const tid = state.modal.targetId;
+        const tType = state.modal.targetType || "devblog";
+        closeModal();
         submitCommand({
           type: "APPROVE",
-          target_id: state.modal.targetId,
+          target_id: tid,
           target_version: "v1",
-          payload: { decision: "approved", target_type: state.modal.targetType || "devblog" },
+          payload: { decision: "approved", target_type: tType },
         });
         return;
       }
@@ -7083,32 +7242,38 @@
       }
       if (ev.target.closest("#reader-approve-note-btn") && state.modal?.kind === "reader") {
         const ta = $("#reader-feedback-input");
-        const note = (ta ? ta.value : getDraft(state.modal.targetId)).trim();
+        const tid = state.modal.targetId;
+        const tType = state.modal.targetType || "devblog";
+        const note = (ta ? ta.value : getDraft(tid)).trim();
         state.modal.feedbackOpen = false;
+        closeModal();
         submitCommand({
           type: "APPROVE",
-          target_id: state.modal.targetId,
+          target_id: tid,
           target_version: "v1",
-          payload: { decision: "approved", target_type: state.modal.targetType || "devblog", ...(note ? { note } : {}) },
-          clearDraftId: state.modal.targetId,
+          payload: { decision: "approved", target_type: tType, ...(note ? { note } : {}) },
+          clearDraftId: tid,
         });
         return;
       }
       if (ev.target.closest("#reader-send-edit-btn") && state.modal?.kind === "reader") {
         const ta = $("#reader-feedback-input");
-        const note = (ta ? ta.value : getDraft(state.modal.targetId)).trim();
+        const tid = state.modal.targetId;
+        const tType = state.modal.targetType || "devblog";
+        const note = (ta ? ta.value : getDraft(tid)).trim();
         if (!note) {
           showToast("Add an edit note before sending");
           if (ta) ta.focus();
           return;
         }
         state.modal.feedbackOpen = false;
+        closeModal();
         submitCommand({
           type: "REQUEST_CHANGES",
-          target_id: state.modal.targetId,
+          target_id: tid,
           target_version: "v1",
-          payload: { note, target_type: state.modal.targetType || "devblog" },
-          clearDraftId: state.modal.targetId,
+          payload: { note, target_type: tType },
+          clearDraftId: tid,
         });
       }
     });
