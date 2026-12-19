@@ -1276,7 +1276,10 @@
         altTargetIds: [item.target_id, item.id, item.asset_id].filter(Boolean),
         targetType: item.target_type || "asset",
         title: item.title,
-        subtitle: `${item.provenance} · ${item.subtitle || ""}`,
+        subtitle: `${item.provenance}${item.subtitle ? ` · ${item.subtitle}` : ""}`,
+        generationContext: String(item.generation_context || ""),
+        resubmittedAt: String(item.resubmitted_at || ""),
+        versionHash: String(item.version_hash || ""),
         fullUrl: item.full_url || item.thumb_url || "",
         thumbUrl: item.thumb_url || "",
         videoUrl: item.video_url || "",
@@ -3141,12 +3144,27 @@
     `;
   }
 
-  function getPinsForAsset({ targetId, pinTargetId = "", altTargetIds = [], basePins = [] } = {}) {
+  function getPinsForAsset({
+    targetId,
+    pinTargetId = "",
+    altTargetIds = [],
+    basePins = [],
+    resubmittedAt = "",
+    versionHash = "",
+  } = {}) {
     const keys = new Set(
       [targetId, pinTargetId, ...(Array.isArray(altTargetIds) ? altTargetIds : [])]
         .map((k) => String(k || "").trim())
         .filter(Boolean)
     );
+    const resubTs = String(resubmittedAt || "").trim();
+    const curVhash = String(versionHash || "").trim();
+    const isStalePin = (ts, pvh, syncState) => {
+      if (syncState === "pending") return false;
+      if (resubTs && ts && ts <= resubTs) return true;
+      if (curVhash && pvh && pvh !== curVhash) return true;
+      return false;
+    };
     const parseTSec = (raw) => {
       if (raw === undefined || raw === null || typeof raw === "boolean") return undefined;
       const n = Number(raw);
@@ -3155,7 +3173,10 @@
     const byId = new Map();
     for (const p of Array.isArray(basePins) ? basePins : []) {
       if (!p || typeof p.x !== "number" || typeof p.y !== "number") continue;
-      const pid = String(p.id || `${p.x}:${p.y}:${p.ts || ""}`);
+      const pts = String(p.ts || "");
+      const pvh = String(p.version_hash || "");
+      if (isStalePin(pts, pvh, null)) continue;
+      const pid = String(p.id || `${p.x}:${p.y}:${pts}`);
       const tSec = parseTSec(p.t_sec);
       byId.set(pid, {
         id: pid,
@@ -3163,7 +3184,7 @@
         y: Math.max(0, Math.min(1, Number(p.y))),
         ...(tSec !== undefined ? { t_sec: tSec } : {}),
         note: String(p.note || "").trim(),
-        ts: String(p.ts || ""),
+        ts: pts,
         actor: String(p.actor || "brandon"),
         sync_state: null,
       });
@@ -3172,6 +3193,9 @@
       if (cmd.type !== "pin_comment") continue;
       if (!keys.has(String(cmd.target_id || "").trim())) continue;
       const p = cmd.payload || {};
+      const cts = String(cmd.created_at || "");
+      const cvh = String(p.version_hash || cmd.target_version || "");
+      if (isStalePin(cts, cvh === "v1" ? "" : cvh, cmd.sync_state || null)) continue;
       const nx = Number(p.x);
       const ny = Number(p.y);
       const note = String(p.note || "").trim();
@@ -3185,7 +3209,7 @@
         y: Math.max(0, Math.min(1, ny)),
         ...(tSec !== undefined ? { t_sec: tSec } : {}),
         note,
-        ts: String(cmd.created_at || existing?.ts || ""),
+        ts: String(cts || existing?.ts || ""),
         actor: String(cmd.actor || existing?.actor || "brandon"),
         sync_state: cmd.sync_state || existing?.sync_state || null,
       });
@@ -3211,6 +3235,8 @@
       pinTargetId: item.asset_id,
       altTargetIds: [item.id, item.asset_id],
       basePins: item.pins,
+      resubmittedAt: item.resubmitted_at,
+      versionHash: item.version_hash,
     });
 
     const isFeedbackOpen = state.openFeedbackIds.has(item.target_id);
@@ -5098,6 +5124,8 @@
       pinTargetId: state.modal.pinTargetId,
       altTargetIds: state.modal.altTargetIds,
       basePins: state.modal.basePins,
+      resubmittedAt: state.modal.resubmittedAt,
+      versionHash: state.modal.versionHash,
     });
   }
 
@@ -5187,6 +5215,9 @@
     targetType = "asset",
     title,
     subtitle,
+    generationContext = "",
+    resubmittedAt = "",
+    versionHash = "",
     fullUrl = "",
     thumbUrl = "",
     videoUrl = "",
@@ -5201,6 +5232,8 @@
       pinTargetId: pinTargetId || targetId,
       altTargetIds,
       basePins,
+      resubmittedAt,
+      versionHash,
     });
     state.modal = {
       kind: "lightbox",
@@ -5211,6 +5244,9 @@
       targetType,
       title,
       subtitle,
+      generationContext,
+      resubmittedAt,
+      versionHash,
       videoUrl,
       spoilerClass,
       basePins: Array.isArray(basePins) ? basePins : [],
@@ -5228,6 +5264,7 @@
       ${spoilerClass ? `<span class="pill ${spoilerClass === "Internal" ? "pill-red" : "pill-blue"}">${esc(spoilerClass)}</span>` : ""}
       <span class="pill pill-muted mono" id="lightbox-dims">Loading…</span>
       ${subtitle ? `<span>${esc(subtitle)}</span>` : ""}
+      ${generationContext ? `<div class="small muted" style="width:100%;margin-top:4px;"><strong>Brief / Copy:</strong> ${esc(generationContext)}</div>` : ""}
     `;
 
     lbTransform.naturalW = 0;
@@ -6638,8 +6675,14 @@
         const submitPromise = submitCommand({
           type: "pin_comment",
           target_id: pinTargetId,
-          target_version: "v1",
-          payload: { x, y, ...(tSec !== undefined ? { t_sec: tSec } : {}), note },
+          target_version: state.modal.versionHash || "v1",
+          payload: {
+            x,
+            y,
+            ...(tSec !== undefined ? { t_sec: tSec } : {}),
+            ...(state.modal.versionHash ? { version_hash: state.modal.versionHash } : {}),
+            note,
+          },
         });
         const pinsNow = getActiveLightboxPins();
         if (pinsNow.length) {
