@@ -3713,10 +3713,14 @@
             isFeedbackOpen
               ? `
               <div class="feedback-drawer">
-                <textarea placeholder="Write direction / approval notes or revision feedback (auto-saved)…" data-draft-id="${esc(item.target_id)}">${esc(draftText)}</textarea>
+                <textarea placeholder="${
+                  itemPins.length
+                    ? `Optional note — your ${itemPins.length} pin${itemPins.length === 1 ? "" : "s"} will be sent automatically (auto-saved)…`
+                    : "Write direction / approval notes or revision feedback (auto-saved)…"
+                }" data-draft-id="${esc(item.target_id)}">${esc(draftText)}</textarea>
                 <div class="btn-row">
                   <button type="button" class="btn btn-sm btn-green" style="flex:1;" data-approve-with-note="${esc(item.target_id)}" data-version-hash="${esc(item.version_hash || "v1")}">Approve w/ Note</button>
-                  <button type="button" class="btn btn-sm btn-red" style="flex:1;" data-send-back="${esc(item.target_id)}" data-version-hash="${esc(item.version_hash || "v1")}">Send Back</button>
+                  <button type="button" class="btn btn-sm btn-red" style="flex:1;" data-send-back="${esc(item.target_id)}" data-version-hash="${esc(item.version_hash || "v1")}" data-pin-count="${itemPins.length}">${itemPins.length ? `Send Back (📌 ${itemPins.length})` : "Send Back"}</button>
                 </div>
               </div>
             `
@@ -5528,13 +5532,23 @@
     const latest = getLatestCommandFor(targetId, new Set(["APPROVE", "REQUEST_CHANGES", "COMMENT"]));
     const draft = getDraft(targetId);
     const fbOpen = state.modal.feedbackOpen;
+    const stagePins = getPinsForAsset({
+      targetId,
+      pinTargetId: targetId,
+      altTargetIds: [targetId],
+      basePins: [],
+    });
 
     footer.innerHTML = `
       ${
         fbOpen
           ? `<div class="feedback-drawer">
-               <textarea id="cast-feedback-input" placeholder="Describe ${esc(stageKey.toUpperCase())} adjustment (auto-saved)…" data-draft-id="${esc(targetId)}">${esc(draft)}</textarea>
-               <button type="button" class="btn btn-red" id="cast-send-back-btn">Send Back Changes</button>
+               <textarea id="cast-feedback-input" placeholder="${
+                 stagePins.length
+                   ? `Optional note — your ${stagePins.length} pin${stagePins.length === 1 ? "" : "s"} will be sent automatically…`
+                   : `Describe ${esc(stageKey.toUpperCase())} adjustment (auto-saved)…`
+               }" data-draft-id="${esc(targetId)}">${esc(draft)}</textarea>
+               <button type="button" class="btn btn-red" id="cast-send-back-btn">${stagePins.length ? `Send Back (📌 ${stagePins.length})` : "Send Back Changes"}</button>
              </div>`
           : ""
       }
@@ -5574,6 +5588,18 @@
       basePins: Array.isArray(stageData.pins) ? stageData.pins : [],
       returnToCast: { charId: ch.id, stage: stageKey },
     });
+  }
+
+  function resolveSendBackNote(rawNote, pinCountOrPins) {
+    const trimmed = String(rawNote || "").trim();
+    if (trimmed) return trimmed;
+    const count = Array.isArray(pinCountOrPins)
+      ? pinCountOrPins.length
+      : Math.max(0, Number(pinCountOrPins) || 0);
+    if (count > 0) {
+      return `See ${count} pinned feedback item${count === 1 ? "" : "s"}`;
+    }
+    return "";
   }
 
   function getActiveLightboxPins() {
@@ -5712,21 +5738,34 @@
       spoilerClass,
       basePins: Array.isArray(basePins) ? basePins : [],
       feedbackOpen: false,
+      briefOpen: false,
       pinMode: true,
       draftPin: null,
       selectedPinId: existingPins.length ? existingPins[existingPins.length - 1].id : null,
       pulsingPinId: null,
-      pinsTrayOpen: existingPins.length > 0,
+      pinsTrayOpen: existingPins.length > 0 && window.innerWidth > 768,
       returnToCast,
     };
 
+    const hasBrief = Boolean(subtitle || generationContext);
     $("#lightbox-title").textContent = title || (isVideo ? "Inspect Video" : "Inspect Asset");
     $("#lightbox-meta").innerHTML = `
       ${spoilerClass ? `<span class="pill ${spoilerClass === "Internal" ? "pill-red" : "pill-blue"}">${esc(spoilerClass)}</span>` : ""}
       <span class="pill pill-muted mono" id="lightbox-dims">Loading…</span>
-      ${subtitle ? `<span>${esc(subtitle)}</span>` : ""}
-      ${generationContext ? `<div class="small muted" style="width:100%;margin-top:4px;"><strong>Brief / Copy:</strong> ${esc(generationContext)}</div>` : ""}
+      ${hasBrief ? `<button type="button" class="pill lb-brief-toggle" id="lb-brief-toggle" aria-expanded="false">📄 Brief ▸</button>` : ""}
     `;
+    const briefDrawer = $("#lightbox-brief-drawer");
+    if (briefDrawer) {
+      if (hasBrief) {
+        briefDrawer.innerHTML = `
+          ${subtitle ? `<div>${esc(subtitle)}</div>` : ""}
+          ${generationContext ? `<div><strong>Brief / Copy:</strong> ${esc(generationContext)}</div>` : ""}
+        `;
+      } else {
+        briefDrawer.innerHTML = "";
+      }
+      briefDrawer.classList.add("hidden");
+    }
 
     lbTransform.naturalW = 0;
     lbTransform.naturalH = 0;
@@ -5875,21 +5914,33 @@
           .join("")
       : `<div class="small muted" style="padding:4px 2px;">No pins yet — tap anywhere on the ${isVideo ? "video frame" : "image"} to drop Pin #1.</div>`;
 
+    const hasPins = pins.length > 0;
     footer.innerHTML = `
       <div class="pins-tray">
-        <button type="button" class="pins-tray-toggle" id="lb-pins-tray-toggle" aria-expanded="${pinsTrayOpen ? "true" : "false"}">
-          <span>📌 Pins (${pins.length})</span>
-          <span class="small muted">${pinsTrayOpen ? "Hide ▾" : "Show ▸"}</span>
-        </button>
+        <div class="pins-tray-bar">
+          <button type="button" class="pins-tray-toggle" id="lb-pins-tray-toggle" aria-expanded="${pinsTrayOpen ? "true" : "false"}">
+            <span>📌 Pins (${pins.length})</span>
+            <span class="small muted">${pinsTrayOpen ? "Hide ▾" : "Show ▸"}</span>
+          </button>
+          ${
+            hasPins
+              ? `<button type="button" class="pins-note-toggle ${feedbackOpen ? "is-active" : ""}" id="lightbox-note-toggle-btn" title="Add an optional summary note">✏️ Note</button>`
+              : ""
+          }
+        </div>
         ${pinsTrayOpen ? `<div class="pins-tray-list" id="lb-pins-tray-list">${pinsRowsHtml}</div>` : ""}
       </div>
       ${
         feedbackOpen
           ? `<div class="feedback-drawer">
-               <textarea id="lightbox-feedback-input" placeholder="Write rollout direction for approval or describe what needs adjustment (auto-saved)…" data-draft-id="${esc(targetId)}">${esc(draft)}</textarea>
+               <textarea id="lightbox-feedback-input" placeholder="${
+                 hasPins
+                   ? `Optional summary note — your ${pins.length} pin${pins.length === 1 ? "" : "s"} will be sent automatically (auto-saved)…`
+                   : "Write rollout direction for approval or describe what needs adjustment (auto-saved)…"
+               }" data-draft-id="${esc(targetId)}">${esc(draft)}</textarea>
                <div class="btn-row">
                  <button type="button" class="btn btn-green" style="flex:1;" id="lightbox-approve-note-btn">Approve w/ Note</button>
-                 <button type="button" class="btn btn-red" style="flex:1;" id="lightbox-send-back-btn">Send Back</button>
+                 <button type="button" class="btn btn-red" style="flex:1;" id="lightbox-send-back-btn">${hasPins ? `Send Back (📌 ${pins.length})` : "Send Back"}</button>
                </div>
              </div>`
           : ""
@@ -5898,7 +5949,7 @@
         <button type="button" class="btn" id="lightbox-footer-close">Close</button>
         <button type="button" class="btn btn-green" id="lightbox-approve-btn">Approve</button>
         <button type="button" class="btn ${feedbackOpen ? "btn-amber" : "btn-red"}" id="lightbox-flag-btn">
-          ${latest ? "Update Note" : "Request Changes"}
+          ${hasPins && !feedbackOpen ? `Send Back (📌 ${pins.length})` : latest ? "Update Note" : "Request Changes"}
         </button>
       </div>
       ${latest ? `<div class="pill-row" style="justify-content:center;">${renderSyncStatusBadge(latest.sync_state)}</div>` : ""}
@@ -6676,11 +6727,12 @@
       if (sendBackBtn) {
         const tid = sendBackBtn.dataset.sendBack;
         const vHash = sendBackBtn.dataset.versionHash || "v1";
+        const pinCount = Math.max(0, Number(sendBackBtn.dataset.pinCount || 0));
         const card = sendBackBtn.closest(".review-card");
         const ta = card ? card.querySelector("textarea") : null;
-        const note = (ta ? ta.value : getDraft(tid)).trim();
+        const note = resolveSendBackNote(ta ? ta.value : getDraft(tid), pinCount);
         if (!note) {
-          showToast("Add a quick note before sending back");
+          showToast("Add a quick note or drop a pin before sending back");
           if (ta) ta.focus();
           return;
         }
@@ -6689,7 +6741,7 @@
           type: "REQUEST_CHANGES",
           target_id: tid,
           target_version: vHash,
-          payload: { note, version_hash: vHash },
+          payload: { note, version_hash: vHash, ...(pinCount > 0 ? { pin_count: pinCount } : {}) },
           clearDraftId: tid,
         });
         return;
@@ -6775,9 +6827,15 @@
       if (ev.target.closest("#cast-send-back-btn") && state.modal?.kind === "cast") {
         const targetId = `cast:${state.modal.charId}:${state.modal.stage}`;
         const ta = $("#cast-feedback-input");
-        const note = (ta ? ta.value : getDraft(targetId)).trim();
+        const stagePins = getPinsForAsset({
+          targetId,
+          pinTargetId: targetId,
+          altTargetIds: [targetId],
+          basePins: [],
+        });
+        const note = resolveSendBackNote(ta ? ta.value : getDraft(targetId), stagePins);
         if (!note) {
-          showToast("Write a brief note before sending back");
+          showToast("Write a brief note or drop a pin before sending back");
           if (ta) ta.focus();
           return;
         }
@@ -6786,7 +6844,13 @@
           type: "REQUEST_CHANGES",
           target_id: targetId,
           target_version: "v1",
-          payload: { note, target_type: "character_stage", character_id: state.modal.charId, stage: state.modal.stage },
+          payload: {
+            note,
+            target_type: "character_stage",
+            character_id: state.modal.charId,
+            stage: state.modal.stage,
+            ...(stagePins.length > 0 ? { pin_count: stagePins.length } : {}),
+          },
           clearDraftId: targetId,
         });
         return;
@@ -6844,9 +6908,15 @@
         const clipTargetId = `cast:${state.modal.charId}:s3:${animId}`;
         const card = animSendBtn.closest(".anim-card");
         const ta = card ? card.querySelector("textarea") : null;
-        const note = (ta ? ta.value : getDraft(clipTargetId)).trim();
+        const clipPins = getPinsForAsset({
+          targetId: clipTargetId,
+          pinTargetId: clipTargetId,
+          altTargetIds: [clipTargetId, animId],
+          basePins: [],
+        });
+        const note = resolveSendBackNote(ta ? ta.value : getDraft(clipTargetId), clipPins);
         if (!note) {
-          showToast("Add a quick note before sending back");
+          showToast("Add a quick note or drop a pin before sending back");
           if (ta) ta.focus();
           return;
         }
@@ -6855,7 +6925,13 @@
           type: "REQUEST_CHANGES",
           target_id: clipTargetId,
           target_version: "v1",
-          payload: { note, target_type: "animation_clip", character_id: state.modal.charId, clip_id: animId },
+          payload: {
+            note,
+            target_type: "animation_clip",
+            character_id: state.modal.charId,
+            clip_id: animId,
+            ...(clipPins.length > 0 ? { pin_count: clipPins.length } : {}),
+          },
           clearDraftId: clipTargetId,
         });
         return;
@@ -7163,9 +7239,28 @@
         renderPinPopover();
         return;
       }
+      if (ev.target.closest("#lb-brief-toggle") && state.modal?.kind === "lightbox") {
+        state.modal.briefOpen = !state.modal.briefOpen;
+        const drawer = $("#lightbox-brief-drawer");
+        const toggle = $("#lb-brief-toggle");
+        if (drawer) drawer.classList.toggle("hidden", !state.modal.briefOpen);
+        if (toggle) {
+          toggle.setAttribute("aria-expanded", state.modal.briefOpen ? "true" : "false");
+          toggle.textContent = state.modal.briefOpen ? "📄 Brief ▾" : "📄 Brief ▸";
+        }
+        requestAnimationFrame(() => fitLightboxToStage());
+        return;
+      }
       if (ev.target.closest("#lb-pins-tray-toggle") && state.modal?.kind === "lightbox") {
         state.modal.pinsTrayOpen = !state.modal.pinsTrayOpen;
         renderLightboxFooter();
+        requestAnimationFrame(() => fitLightboxToStage());
+        return;
+      }
+      if (ev.target.closest("#lightbox-note-toggle-btn") && state.modal?.kind === "lightbox") {
+        state.modal.feedbackOpen = !state.modal.feedbackOpen;
+        renderLightboxFooter();
+        requestAnimationFrame(() => fitLightboxToStage());
         return;
       }
       const selectPinBtn = ev.target.closest("[data-select-pin]");
@@ -7204,8 +7299,25 @@
         return;
       }
       if (ev.target.closest("#lightbox-flag-btn") && state.modal?.kind === "lightbox") {
+        const pins = getActiveLightboxPins();
+        if (pins.length > 0 && !state.modal.feedbackOpen) {
+          const tid = state.modal.targetId;
+          const vHash = state.modal.cardVersionHash || state.modal.versionHash || "v1";
+          const tType = state.modal.targetType;
+          const note = resolveSendBackNote(getDraft(tid), pins);
+          if (!state.modal.returnToCast) closeModal();
+          submitCommand({
+            type: "REQUEST_CHANGES",
+            target_id: tid,
+            target_version: vHash,
+            payload: { note, target_type: tType, version_hash: vHash, pin_count: pins.length },
+            clearDraftId: tid,
+          });
+          return;
+        }
         state.modal.feedbackOpen = !state.modal.feedbackOpen;
         renderLightboxFooter();
+        requestAnimationFrame(() => fitLightboxToStage());
         return;
       }
       if (ev.target.closest("#lightbox-approve-note-btn") && state.modal?.kind === "lightbox") {
@@ -7230,9 +7342,10 @@
         const tid = state.modal.targetId;
         const vHash = state.modal.cardVersionHash || state.modal.versionHash || "v1";
         const tType = state.modal.targetType;
-        const note = (ta ? ta.value : getDraft(tid)).trim();
+        const pins = getActiveLightboxPins();
+        const note = resolveSendBackNote(ta ? ta.value : getDraft(tid), pins);
         if (!note) {
-          showToast("Write a brief note before sending back");
+          showToast("Write a brief note or drop a pin before sending back");
           if (ta) ta.focus();
           return;
         }
@@ -7242,7 +7355,12 @@
           type: "REQUEST_CHANGES",
           target_id: tid,
           target_version: vHash,
-          payload: { note, target_type: tType, version_hash: vHash },
+          payload: {
+            note,
+            target_type: tType,
+            version_hash: vHash,
+            ...(pins.length > 0 ? { pin_count: pins.length } : {}),
+          },
           clearDraftId: tid,
         });
         return;
