@@ -424,6 +424,34 @@
     return match;
   }
 
+  function isCommandSupersededByItem(cmd, item) {
+    if (!cmd || !item || cmd.sync_state === "saving") return false;
+    const cmdType = String(cmd.type || "");
+    if (
+      cmdType !== "APPROVE" &&
+      cmdType !== "APPROVE_GATE" &&
+      cmdType !== "REQUEST_CHANGES" &&
+      cmdType !== "COMMENT"
+    ) {
+      return false;
+    }
+    const cmdVhash = String(cmd.payload?.version_hash || cmd.target_version || "").trim();
+    const curVhash = String(item.version_hash || item.versionHash || "").trim();
+    const knownHashes = new Set(
+      [
+        curVhash,
+        ...(Array.isArray(item.attachments) ? item.attachments.map((a) => String((a && a.version_hash) || "").trim()) : []),
+      ].filter(Boolean)
+    );
+    const hashAdvanced = Boolean(knownHashes.size && cmdVhash && cmdVhash !== "v1" && !knownHashes.has(cmdVhash));
+    const resubTs = String(item.resubmitted_at || item.resubmittedAt || "").trim();
+    const cmdTs = String(cmd.created_at || "").trim();
+    const resubMs = resubTs ? toMs(resubTs) : 0;
+    const cmdMs = cmdTs ? toMs(cmdTs) : 0;
+    const timeAdvanced = Boolean(resubMs > 0 && (!cmdMs || resubMs > cmdMs));
+    return hashAdvanced || timeAdvanced;
+  }
+
   function getLatestCommandByType(type) {
     const all = getAllCommandsChronological();
     let match = null;
@@ -980,35 +1008,17 @@
       let note = String(it.note || "");
       let syncState = null;
 
-      if (latestCmd) {
-        const cmdTs = String(latestCmd.created_at || "");
-        const resubTs = String(it.resubmitted_at || "");
-        const cmdVhash = String(latestCmd.payload?.version_hash || latestCmd.target_version || "");
-        const curVhash = String(it.version_hash || "");
-        const knownHashes = new Set(
-          [
-            curVhash,
-            ...(Array.isArray(it.attachments) ? it.attachments.map((a) => String((a && a.version_hash) || "")) : []),
-          ].filter(Boolean)
-        );
-        const hashAdvanced =
-          Boolean(knownHashes.size && cmdVhash && cmdVhash !== "v1" && !knownHashes.has(cmdVhash)) &&
-          latestCmd.sync_state !== "saving";
-        const isResubmitted =
-          (latestCmd.type === "REQUEST_CHANGES" || latestCmd.type === "COMMENT") &&
-          (hashAdvanced || (Boolean(resubTs && (!cmdTs || resubTs > cmdTs)) && latestCmd.sync_state !== "saving"));
-        if (!isResubmitted) {
-          syncState = latestCmd.sync_state;
-          if (latestCmd.type === "APPROVE" || latestCmd.type === "APPROVE_GATE") {
-            status = "approved";
-            if (latestCmd.payload && latestCmd.payload.note) {
-              note = String(latestCmd.payload.note);
-            }
-          } else if (latestCmd.type === "REQUEST_CHANGES" || latestCmd.type === "COMMENT") {
-            status = "needs_edit";
-            if (latestCmd.payload && latestCmd.payload.note) {
-              note = String(latestCmd.payload.note);
-            }
+      if (latestCmd && !isCommandSupersededByItem(latestCmd, it)) {
+        syncState = latestCmd.sync_state;
+        if (latestCmd.type === "APPROVE" || latestCmd.type === "APPROVE_GATE") {
+          status = "approved";
+          if (latestCmd.payload && latestCmd.payload.note) {
+            note = String(latestCmd.payload.note);
+          }
+        } else if (latestCmd.type === "REQUEST_CHANGES" || latestCmd.type === "COMMENT") {
+          status = "needs_edit";
+          if (latestCmd.payload && latestCmd.payload.note) {
+            note = String(latestCmd.payload.note);
           }
         }
       }
@@ -3798,7 +3808,8 @@
         ${scenes
           .map((sc, idx) => {
             const tid = String(sc.target_id || sc.id || `asset:${sc.repo_path || sc.filename || idx}`);
-            const latest = getLatestCommandFor(tid, new Set(["APPROVE", "REQUEST_CHANGES", "COMMENT"]));
+            const rawLatest = getLatestCommandFor(tid, new Set(["APPROVE", "REQUEST_CHANGES", "COMMENT"]));
+            const latest = rawLatest && !isCommandSupersededByItem(rawLatest, sc) ? rawLatest : null;
             const st = latest
               ? latest.type === "APPROVE"
                 ? "locked_canon"
@@ -4341,10 +4352,11 @@
           .map((art) => {
             const slug = sanitizeSlug(art.slug || art.id);
             const canonicalDevblogId = String(art.review_id || art.id || slug);
-            const latest = getLatestCommandFor(
+            const rawLatest = getLatestCommandFor(
               [art.review_id, art.id, slug].filter(Boolean),
               new Set(["APPROVE", "APPROVE_GATE", "REQUEST_CHANGES", "COMMENT"])
             );
+            const latest = rawLatest && !isCommandSupersededByItem(rawLatest, art) ? rawLatest : null;
             const effSt = latest
               ? latest.type === "APPROVE" || latest.type === "APPROVE_GATE"
                 ? "approved"
@@ -5571,7 +5583,8 @@
     }
 
     const targetId = `cast:${ch.id}:${stageKey}`;
-    const latest = getLatestCommandFor(targetId, new Set(["APPROVE", "REQUEST_CHANGES", "COMMENT"]));
+    const rawLatest = getLatestCommandFor(targetId, new Set(["APPROVE", "REQUEST_CHANGES", "COMMENT"]));
+    const latest = rawLatest && !isCommandSupersededByItem(rawLatest, state.modal) ? rawLatest : null;
     const draft = getDraft(targetId);
     const fbOpen = state.modal.feedbackOpen;
     const stagePins = getPinsForAsset({
@@ -5924,7 +5937,8 @@
     if (!state.modal || state.modal.kind !== "lightbox") return;
     const footer = $("#lightbox-footer");
     const { targetId, feedbackOpen, pinsTrayOpen, selectedPinId, mediaType } = state.modal;
-    const latest = getLatestCommandFor(targetId, new Set(["APPROVE", "REQUEST_CHANGES", "COMMENT"]));
+    const rawLatest = getLatestCommandFor(targetId, new Set(["APPROVE", "REQUEST_CHANGES", "COMMENT"]));
+    const latest = rawLatest && !isCommandSupersededByItem(rawLatest, state.modal) ? rawLatest : null;
     const draft = getDraft(targetId);
     const pins = getActiveLightboxPins();
     const isVideo = mediaType === "video";
@@ -6176,7 +6190,8 @@
   function renderReaderFooter() {
     if (!state.modal || state.modal.kind !== "reader") return;
     const { targetId, feedbackOpen } = state.modal;
-    const latest = getLatestCommandFor(targetId, new Set(["APPROVE", "REQUEST_CHANGES", "COMMENT"]));
+    const rawLatest = getLatestCommandFor(targetId, new Set(["APPROVE", "REQUEST_CHANGES", "COMMENT"]));
+    const latest = rawLatest && !isCommandSupersededByItem(rawLatest, state.modal) ? rawLatest : null;
     const draft = getDraft(targetId);
 
     const fbWrap = $("#reader-feedback-wrap");
