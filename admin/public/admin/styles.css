@@ -1957,23 +1957,18 @@ button {
 .reader-diff-ctx { color: var(--text-muted); opacity: 0.72; }
 
 /* Lightbox Side-by-Side Compare & Per-Attachment Partial Approval */
-#lightbox-stage.is-comparing {
-  display: flex;
-  flex-direction: row;
-}
-#lightbox-stage.is-comparing .lightbox-canvas {
-  flex: 1;
-  min-width: 0;
-  border-right: 1px solid var(--border);
-}
 .lb-compare-pane {
-  flex: 1;
-  min-width: 0;
-  position: relative;
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 50%;
+  z-index: 5;
   display: flex;
   align-items: center;
   justify-content: center;
   background: #0b0e14;
+  border-left: 2px solid var(--amber);
   overflow: hidden;
   padding: 12px;
 }
@@ -2011,6 +2006,13 @@ button {
   border-radius: 999px;
   padding: 2px 6px 2px 10px;
   font-size: 12px;
+  max-width: 240px;
+}
+.lb-att-label {
+  max-width: 165px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .lb-att-chip.is-approved { border-color: rgba(34, 197, 94, 0.6); background: rgba(34, 197, 94, 0.12); }
 .lb-att-chip.is-rejected { border-color: rgba(239, 68, 68, 0.6); background: rgba(239, 68, 68, 0.12); }

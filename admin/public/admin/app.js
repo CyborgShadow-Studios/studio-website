@@ -5056,7 +5056,8 @@
 
   function centerLightboxAtScale(nextScale, mode = "custom") {
     const stage = $("#lightbox-stage");
-    const sw = stage?.clientWidth || window.innerWidth;
+    const fullW = stage?.clientWidth || window.innerWidth;
+    const sw = state.modal?.compareOpen ? fullW * 0.5 : fullW;
     const sh = stage?.clientHeight || Math.max(240, window.innerHeight - 200);
     const nw = lbTransform.naturalW || sw;
     const nh = lbTransform.naturalH || sh;
@@ -5069,7 +5070,8 @@
 
   function fitLightboxToStage() {
     const stage = $("#lightbox-stage");
-    const sw = stage?.clientWidth || window.innerWidth;
+    const fullW = stage?.clientWidth || window.innerWidth;
+    const sw = state.modal?.compareOpen ? fullW * 0.5 : fullW;
     const sh = stage?.clientHeight || Math.max(240, window.innerHeight - 200);
     const nw = lbTransform.naturalW || sw;
     const nh = lbTransform.naturalH || sh;
@@ -6132,7 +6134,7 @@
               const key = String(a.label || a.source || `att-${i}`);
               const d = decs[key] || "";
               return `<span class="lb-att-chip ${d === "approve" ? "is-approved" : d === "reject" ? "is-rejected" : ""}">
-                <span>${esc(String(a.label || `Item ${i + 1}`).slice(0, 26))}</span>
+                <span class="lb-att-label" title="${esc(String(a.label || `Item ${i + 1}`))}">${esc(String(a.label || `Item ${i + 1}`))}</span>
                 <button type="button" class="${d === "approve" ? "is-active-ok" : ""}" data-lb-att-decision="approve" data-lb-att-key="${esc(key)}" title="Approve this item">✓</button>
                 <button type="button" class="${d === "reject" ? "is-active-no" : ""}" data-lb-att-decision="reject" data-lb-att-key="${esc(key)}" title="Reject this item">✕</button>
               </span>`;
