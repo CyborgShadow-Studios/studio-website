@@ -36,3 +36,25 @@ test("app.js sanitizeSlug preserves underscores emitted by publish_portal.py and
   }
   assert.equal(sanitizeSlug("  Copy/Draft..Foo_Bar!  "), "copy-draft-foo_bar");
 });
+
+test("Reader edit notes live outside #reader-scroll and never jump scrollTop to bottom", () => {
+  const html = fs.readFileSync(path.join(ROOT, "public", "admin", "index.html"), "utf8");
+  const scrollBlock = html.match(/<div class="reader-scroll" id="reader-scroll">[\s\S]*?<\/div>/);
+  assert.ok(scrollBlock, "#reader-scroll block not found in index.html");
+  assert.ok(
+    !scrollBlock[0].includes("reader-feedback-wrap"),
+    "#reader-feedback-wrap must NOT be nested inside #reader-scroll"
+  );
+  assert.ok(
+    html.includes('id="reader-workspace"') && html.includes('id="reader-feedback-wrap"'),
+    "Reader workspace split-pane structure must be present"
+  );
+  assert.ok(
+    !APP_JS.includes("scrollEl.scrollTop = scrollEl.scrollHeight"),
+    "app.js must not jump #reader-scroll to bottom when toggling Edit"
+  );
+  assert.ok(
+    APP_JS.includes("preventScroll: true") && APP_JS.includes("alreadyMounted"),
+    "app.js must preserve scroll position and textarea focus across background refreshes"
+  );
+});

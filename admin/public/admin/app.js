@@ -6200,24 +6200,36 @@
 
     const fbWrap = $("#reader-feedback-wrap");
     if (fbWrap) {
-      fbWrap.innerHTML = feedbackOpen
-        ? `<div class="feedback-drawer">
-             <strong class="small">Request Edit Notes (auto-saved)</strong>
-             <textarea id="reader-feedback-input" placeholder="Add approval direction or tell the copywriter what to adjust…" data-draft-id="${esc(targetId)}">${esc(draft)}</textarea>
-             <div class="btn-row">
-               <button type="button" class="btn btn-green" style="flex:1;" id="reader-approve-note-btn">Approve w/ Note</button>
-               <button type="button" class="btn btn-red" style="flex:1;" id="reader-send-edit-btn">Send Edit Request</button>
-             </div>
-           </div>`
-        : "";
+      if (feedbackOpen) {
+        fbWrap.classList.remove("hidden");
+        const existingTa = $("#reader-feedback-input");
+        const alreadyMounted = existingTa && existingTa.dataset.draftId === String(targetId);
+        if (!alreadyMounted) {
+          fbWrap.innerHTML = `<div class="feedback-drawer">
+            <div class="reader-feedback-header">
+              <strong class="small">Edit Notes (auto-saved)</strong>
+              <button type="button" class="btn btn-sm btn-ghost" id="reader-quote-btn" title="Insert selected text or current section heading into notes">＋ Quote / Section</button>
+            </div>
+            <textarea id="reader-feedback-input" placeholder="Leave notes as you read — your scroll position stays put…" data-draft-id="${esc(targetId)}">${esc(draft)}</textarea>
+            <div class="btn-row">
+              <button type="button" class="btn btn-green" style="flex:1;" id="reader-approve-note-btn">Approve w/ Note</button>
+              <button type="button" class="btn btn-red" style="flex:1;" id="reader-send-edit-btn">Send Edit Request</button>
+            </div>
+          </div>`;
+        }
+      } else {
+        fbWrap.classList.add("hidden");
+        fbWrap.innerHTML = "";
+      }
     }
 
+    const hasDraft = Boolean(draft && draft.trim());
     $("#reader-footer").innerHTML = `
       <div class="btn-row" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;">
         <button type="button" class="btn btn-sm" id="reader-footer-close">Close</button>
         <button type="button" class="btn btn-sm" id="reader-copy-btn">Copy</button>
         <button type="button" class="btn btn-sm btn-green" id="reader-approve-btn">Approve</button>
-        <button type="button" class="btn btn-sm ${feedbackOpen ? "btn-amber" : "btn-red"}" id="reader-edit-btn">Edit</button>
+        <button type="button" class="btn btn-sm ${feedbackOpen ? "btn-amber" : "btn-red"}" id="reader-edit-btn">${feedbackOpen ? "Hide Notes" : hasDraft ? "Edit ●" : "Edit"}</button>
       </div>
       ${latest ? `<div class="pill-row" style="justify-content:center;">${renderSyncStatusBadge(latest.sync_state)}</div>` : ""}
     `;
@@ -7449,12 +7461,57 @@
         return;
       }
       if (ev.target.closest("#reader-edit-btn") && state.modal?.kind === "reader") {
+        const scrollEl = $("#reader-scroll");
+        const prevScrollTop = scrollEl ? scrollEl.scrollTop : 0;
         state.modal.feedbackOpen = !state.modal.feedbackOpen;
         renderReaderFooter();
+        if (scrollEl) scrollEl.scrollTop = prevScrollTop;
         if (state.modal.feedbackOpen) {
-          const scrollEl = $("#reader-scroll");
-          if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
+          const ta = $("#reader-feedback-input");
+          if (ta) {
+            try {
+              ta.focus({ preventScroll: true });
+            } catch {
+              ta.focus();
+            }
+          }
+          if (scrollEl) scrollEl.scrollTop = prevScrollTop;
         }
+        return;
+      }
+      if (ev.target.closest("#reader-quote-btn") && state.modal?.kind === "reader") {
+        const ta = $("#reader-feedback-input");
+        const scrollEl = $("#reader-scroll");
+        const bodyEl = $("#reader-body");
+        if (!ta) return;
+        const prevScrollTop = scrollEl ? scrollEl.scrollTop : 0;
+        let snippet = "";
+        const sel = window.getSelection ? String(window.getSelection().toString() || "").trim() : "";
+        if (sel) {
+          snippet = `> "${sel.replace(/\s+/g, " ").slice(0, 280)}"\n- `;
+        } else if (scrollEl && bodyEl) {
+          const headings = Array.from(bodyEl.querySelectorAll("h1, h2, h3"));
+          const scrollRect = scrollEl.getBoundingClientRect();
+          let currentHeading = "";
+          for (const h of headings) {
+            if (h.getBoundingClientRect().top <= scrollRect.top + 80) {
+              currentHeading = h.textContent.trim();
+            } else {
+              break;
+            }
+          }
+          snippet = currentHeading ? `[${currentHeading}]\n- ` : "- ";
+        }
+        const prefix = ta.value && !ta.value.endsWith("\n") ? "\n\n" : ta.value ? "\n" : "";
+        ta.value = `${ta.value}${prefix}${snippet}`;
+        setDraft(state.modal.targetId, ta.value);
+        try {
+          ta.focus({ preventScroll: true });
+        } catch {
+          ta.focus();
+        }
+        ta.selectionStart = ta.selectionEnd = ta.value.length;
+        if (scrollEl) scrollEl.scrollTop = prevScrollTop;
         return;
       }
       if (ev.target.closest("#reader-approve-note-btn") && state.modal?.kind === "reader") {
