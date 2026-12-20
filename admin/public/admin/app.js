@@ -284,8 +284,8 @@
   function sanitizeSlug(raw) {
     return String(raw || "")
       .toLowerCase()
-      .replace(/[^a-z0-9-]+/g, "-")
-      .replace(/^-+|-+$/g, "");
+      .replace(/[^a-z0-9_-]+/g, "-")
+      .replace(/^[-_]+|[-_]+$/g, "");
   }
 
   function showToast(msg) {
@@ -6171,16 +6171,20 @@
               $("#reader-body").innerHTML = renderMarkdownSafe(fetchedMd);
               if (anchor) scrollToReaderAnchor(anchor);
             }
+          } else if (state.modal && state.modal.kind === "reader" && state.modal.slug === cleanSlug) {
+            $("#reader-body").innerHTML = renderMarkdownSafe(
+              `> **Warning:** Document \`${cleanSlug}\` loaded with empty markdown body.\n\n${fallbackBrief || ""}`.trim()
+            );
           }
-        } else if (state.modal && state.modal.kind === "reader") {
+        } else if (state.modal && state.modal.kind === "reader" && state.modal.slug === cleanSlug) {
           $("#reader-body").innerHTML = renderMarkdownSafe(
-            fallbackBrief || `Document not synced to ${apiBase} yet.`
+            `> **Could not load full document** (\`HTTP ${res.status}\` from \`${apiBase}/${cleanSlug}\`).\n\n${fallbackBrief || "Document not synced yet."}`
           );
         }
       } catch {
-        if (state.modal && state.modal.kind === "reader") {
+        if (state.modal && state.modal.kind === "reader" && state.modal.slug === cleanSlug) {
           $("#reader-body").innerHTML = renderMarkdownSafe(
-            fallbackBrief || "Offline and document not cached on device yet."
+            `> **Offline or network error** loading \`${apiBase}/${cleanSlug}\`.\n\n${fallbackBrief || "Offline and document not cached on device yet."}`
           );
         }
       }
