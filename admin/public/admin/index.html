@@ -12,7 +12,7 @@
   <meta name="referrer" content="no-referrer" />
   <link rel="manifest" href="/admin/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f1117'/%3E%3Cpath d='M24 14h16M27 14v5h10v-5M20 27a12 12 0 0 1 24 0v16a4 4 0 0 1-4 4H24a4 4 0 0 1-4-4V27z' fill='none' stroke='%23e5a93c' stroke-width='3'/%3E%3Ccircle cx='32' cy='34' r='4.5' fill='%23e5a93c'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/admin/styles.css?v=27" />
+  <link rel="stylesheet" href="/admin/styles.css?v=28" />
 </head>
 <body>
   <div class="app-shell">
@@ -169,6 +169,8 @@
         <div id="lightbox-meta" class="fs-modal-meta"></div>
       </div>
       <div class="fs-modal-top-actions">
+        <button type="button" class="btn btn-ghost btn-sm hidden" id="lb-queue-prev" title="Previous review item (←)">◀</button>
+        <button type="button" class="btn btn-ghost btn-sm hidden" id="lb-queue-next" title="Next review item (→)">▶</button>
         <button type="button" class="btn btn-ghost btn-sm" id="lightbox-close-btn">✕ Close</button>
       </div>
     </div>
@@ -194,12 +196,19 @@
       <button type="button" class="lb-tool-btn lb-pin-toggle is-active" id="lb-pin-mode-btn" aria-pressed="true">
         <span>📌 Drop Pin</span>
       </button>
+      <button type="button" class="lb-tool-btn hidden" id="lb-compare-btn" aria-pressed="false" title="Side-by-side compare with reference / Stage 0 (C)">
+        <span>⇄ Compare</span>
+      </button>
     </div>
     <div class="lightbox-stage" id="lightbox-stage">
       <div class="lightbox-canvas" id="lightbox-canvas">
         <img id="lightbox-img" class="lightbox-img" alt="" draggable="false" />
         <video id="lightbox-video" class="lightbox-video hidden" playsinline preload="metadata"></video>
         <div class="lightbox-pins-layer" id="lightbox-pins-layer"></div>
+      </div>
+      <div class="lb-compare-pane hidden" id="lb-compare-pane">
+        <div class="lb-compare-label" id="lb-compare-label">Reference</div>
+        <img id="lb-compare-img" class="lb-compare-img" alt="Reference comparison" draggable="false" />
       </div>
       <div id="lb-pin-popover" class="pin-popover hidden" role="dialog" aria-label="Add spatial pin"></div>
     </div>
@@ -220,8 +229,15 @@
         <div id="reader-title" class="fs-modal-title">Article Reader</div>
         <div id="reader-meta" class="fs-modal-meta"></div>
       </div>
-      <button type="button" class="btn btn-ghost btn-sm" id="reader-close-btn">✕ Close</button>
+      <div class="fs-modal-top-actions">
+        <button type="button" class="btn btn-ghost btn-sm hidden" id="reader-queue-prev" title="Previous review item (←)">◀</button>
+        <button type="button" class="btn btn-ghost btn-sm hidden" id="reader-queue-next" title="Next review item (→)">▶</button>
+        <button type="button" class="btn btn-ghost btn-sm hidden" id="reader-diff-btn" title="Toggle Red/Green diff vs previous round (D)">± Diff</button>
+        <button type="button" class="btn btn-ghost btn-sm hidden" id="reader-toc-btn" title="Jump to section">📑 Sections</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="reader-close-btn">✕ Close</button>
+      </div>
     </div>
+    <nav class="reader-toc hidden" id="reader-toc" aria-label="Document sections"></nav>
     <div class="reader-workspace" id="reader-workspace">
       <div class="reader-scroll" id="reader-scroll">
         <article class="reader-body" id="reader-body"></article>
@@ -262,6 +278,6 @@
   </div>
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
-  <script src="/admin/app.js?v=27"></script>
+  <script src="/admin/app.js?v=28"></script>
 </body>
 </html>

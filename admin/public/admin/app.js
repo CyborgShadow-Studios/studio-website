@@ -60,6 +60,8 @@
   const OUTBOX_KEY = "cs_dir_outbox_v1";
   const DRAFTS_KEY = "cs_dir_drafts_v1";
   const DEVLOG_CACHE_KEY = "cs_dir_devlogs_v1";
+  const READER_SCROLL_KEY = "cs_dir_reader_scroll_v1";
+  const READER_PINS_KEY = "cs_dir_reader_pins_v1";
   const PRD_CACHE_KEY = "cs_dir_prds_v1";
   const LAST_VISIT_KEY = "cs_dir_last_visit_v1";
 
@@ -1429,6 +1431,116 @@
     });
   }
 
+  function getReaderScrollMap() {
+    const m = storageGet(READER_SCROLL_KEY, {});
+    return m && typeof m === "object" && !Array.isArray(m) ? m : {};
+  }
+
+  function saveReaderScrollPos(key, top) {
+    if (!key) return;
+    const m = getReaderScrollMap();
+    m[String(key)] = Math.max(0, Math.round(Number(top) || 0));
+    storageSet(READER_SCROLL_KEY, m);
+  }
+
+  function getReaderInlinePins(targetId) {
+    if (!targetId) return [];
+    const all = storageGet(READER_PINS_KEY, {});
+    const arr = all && typeof all === "object" ? all[String(targetId)] : null;
+    return Array.isArray(arr) ? arr : [];
+  }
+
+  function setReaderInlinePins(targetId, pins) {
+    if (!targetId) return;
+    const all = storageGet(READER_PINS_KEY, {});
+    const next = all && typeof all === "object" && !Array.isArray(all) ? { ...all } : {};
+    if (pins && pins.length) next[String(targetId)] = pins;
+    else delete next[String(targetId)];
+    storageSet(READER_PINS_KEY, next);
+  }
+
+  function formatReaderCombinedNote(summaryNote, inlinePins) {
+    const parts = [];
+    const cleanSummary = String(summaryNote || "").trim();
+    if (cleanSummary) parts.push(cleanSummary);
+    const validPins = (inlinePins || []).filter((p) => String(p.note || "").trim() || String(p.quote || "").trim());
+    if (validPins.length) {
+      const pinLines = validPins.map((p, idx) => {
+        const loc = p.heading ? `[${p.heading}] ` : "";
+        const q = p.quote ? `"${String(p.quote).slice(0, 120)}" -> ` : "";
+        const n = String(p.note || "").trim() || "Needs edit";
+        return `${idx + 1}. ${loc}${q}${n}`;
+      });
+      parts.push(`Inline copy notes:\n${pinLines.join("\n")}`);
+    }
+    return parts.join("\n\n").trim();
+  }
+
+  function renderLineDiffHtml(prevMd, curMd) {
+    const a = String(prevMd || "").replace(/\r\n/g, "\n").split("\n");
+    const b = String(curMd || "").replace(/\r\n/g, "\n").split("\n");
+    const prevSet = new Set(a);
+    const curSet = new Set(b);
+    const out = [];
+    let i = 0;
+    let j = 0;
+    while (i < a.length || j < b.length) {
+      if (i < a.length && j < b.length && a[i] === b[j]) {
+        out.push(`<div class="reader-diff-line reader-diff-ctx">  ${esc(b[j])}</div>`);
+        i++;
+        j++;
+      } else if (i < a.length && !curSet.has(a[i])) {
+        out.push(`<div class="reader-diff-line reader-diff-del">- ${esc(a[i])}</div>`);
+        i++;
+      } else if (j < b.length && !prevSet.has(b[j])) {
+        out.push(`<div class="reader-diff-line reader-diff-add">+ ${esc(b[j])}</div>`);
+        j++;
+      } else {
+        if (i < a.length) {
+          out.push(`<div class="reader-diff-line reader-diff-del">- ${esc(a[i])}</div>`);
+          i++;
+        }
+        if (j < b.length) {
+          out.push(`<div class="reader-diff-line reader-diff-add">+ ${esc(b[j])}</div>`);
+          j++;
+        }
+      }
+    }
+    return `<div class="reader-diff-wrap">${out.join("")}</div>`;
+  }
+
+  function getReviewQueueOrder() {
+    if (!state.views.review) return [];
+    const norm = normalizeReviewItems(state.views.review);
+    const pending = norm.filter((i) => i.isPending);
+    return (pending.length ? pending : norm).map((i) => i.id);
+  }
+
+  function updateQueueNavButtons(prevSel, nextSel, reviewItemId) {
+    const prevBtn = $(prevSel);
+    const nextBtn = $(nextSel);
+    if (!prevBtn || !nextBtn) return;
+    const order = reviewItemId ? getReviewQueueOrder() : [];
+    const idx = reviewItemId ? order.indexOf(reviewItemId) : -1;
+    const show = idx >= 0 && order.length > 1;
+    prevBtn.classList.toggle("hidden", !show);
+    nextBtn.classList.toggle("hidden", !show);
+    if (show) {
+      prevBtn.disabled = idx <= 0;
+      nextBtn.disabled = idx >= order.length - 1;
+    }
+  }
+
+  function navigateReviewQueue(delta) {
+    if (!state.modal || !state.modal.reviewItemId) return false;
+    const order = getReviewQueueOrder();
+    const idx = order.indexOf(state.modal.reviewItemId);
+    if (idx < 0) return false;
+    const nextIdx = idx + delta;
+    if (nextIdx < 0 || nextIdx >= order.length) return false;
+    return inspectReviewItemById(order[nextIdx]);
+  }
+
   function inspectReviewItemById(rawId) {
     if (!rawId || !state.views.review) return false;
     const norm = normalizeReviewItems(state.views.review);
@@ -1439,15 +1551,18 @@
     if (item.target_type === "devblog" || item.bucket === "devblogs") {
       openReaderModal({
         targetId: item.target_id,
+        reviewItemId: item.id,
         slug: item.slug || item.target_id,
         title: item.title,
         metaBadgesHtml: `<span class="pill pill-blue">${esc(item.category)}</span><span>${esc(item.provenance)}</span>`,
         markdown: item.draft_markdown || "",
         fallbackBrief: item.subtitle || item.note || "",
+        priorFeedback: Array.isArray(item.prior_feedback) ? item.prior_feedback : [],
       });
     } else {
       openLightboxModal({
         targetId: item.target_id,
+        reviewItemId: item.id,
         pinTargetId: item.asset_id || item.target_id,
         altTargetIds: [item.target_id, item.id, item.asset_id].filter(Boolean),
         targetType: item.target_type || "asset",
@@ -1462,6 +1577,8 @@
         videoUrl: item.video_url || "",
         spoilerClass: item.spoiler_class,
         basePins: item.pins,
+        attachments: Array.isArray(item.attachments) ? item.attachments : [],
+        priorFeedback: Array.isArray(item.prior_feedback) ? item.prior_feedback : [],
       });
     }
     return true;
@@ -3738,6 +3855,7 @@
             <span class="pill pill-muted">${esc(item.provenance)}</span>
             ${statusPill}
             ${item.review_round > 1 ? `<span class="pill pill-blue mono">Round ${esc(item.review_round)}</span>` : ""}
+            ${item.word_count_warning ? `<span class="pill pill-amber mono">${esc(item.word_count)}w (long)</span>` : ""}
             ${itemPins.length ? `<span class="pill pill-amber">📌 ${itemPins.length}</span>` : ""}
             ${renderSyncStatusBadge(item.sync_state)}
           </div>
@@ -5750,6 +5868,7 @@
 
   function openLightboxModal({
     targetId,
+    reviewItemId = "",
     pinTargetId = "",
     altTargetIds = [],
     targetType = "asset",
@@ -5764,6 +5883,8 @@
     videoUrl = "",
     spoilerClass,
     basePins = [],
+    attachments = [],
+    priorFeedback = [],
     returnToCast = null,
   }) {
     const isVideo = Boolean(videoUrl);
@@ -5776,10 +5897,16 @@
       resubmittedAt,
       versionHash,
     });
+    const imgAtts = (Array.isArray(attachments) ? attachments : []).filter((a) => a && a.kind !== "video" && (a.full_url || a.thumb_url));
+    const compareRef =
+      imgAtts.find((a) => /stage0|3d_render|before|ref/i.test(`${a.label || ""} ${a.source || ""}`)) ||
+      imgAtts.find((a) => (a.full_url || a.thumb_url) !== resolvedUrl) ||
+      null;
     state.modal = {
       kind: "lightbox",
       mediaType: isVideo ? "video" : "image",
       targetId,
+      reviewItemId,
       pinTargetId: pinTargetId || targetId,
       altTargetIds: Array.isArray(altTargetIds) ? altTargetIds : [],
       targetType,
@@ -5792,6 +5919,11 @@
       videoUrl,
       spoilerClass,
       basePins: Array.isArray(basePins) ? basePins : [],
+      attachments: Array.isArray(attachments) ? attachments : [],
+      attachmentDecisions: {},
+      compareRef,
+      compareOpen: false,
+      priorFeedback: Array.isArray(priorFeedback) ? priorFeedback : [],
       feedbackOpen: false,
       briefOpen: false,
       pinMode: true,
@@ -5802,25 +5934,45 @@
       returnToCast,
     };
 
-    const hasBrief = Boolean(subtitle || generationContext);
+    const hasPrior = state.modal.priorFeedback.length > 0;
+    const hasBrief = Boolean(subtitle || generationContext || hasPrior);
     $("#lightbox-title").textContent = title || (isVideo ? "Inspect Video" : "Inspect Asset");
     $("#lightbox-meta").innerHTML = `
       ${spoilerClass ? `<span class="pill ${spoilerClass === "Internal" ? "pill-red" : "pill-blue"}">${esc(spoilerClass)}</span>` : ""}
       <span class="pill pill-muted mono" id="lightbox-dims">Loading…</span>
+      ${hasPrior ? `<span class="pill pill-amber">Prior Notes (${state.modal.priorFeedback.length})</span>` : ""}
       ${hasBrief ? `<button type="button" class="pill lb-brief-toggle" id="lb-brief-toggle" aria-expanded="false">📄 Brief ▸</button>` : ""}
     `;
     const briefDrawer = $("#lightbox-brief-drawer");
     if (briefDrawer) {
       if (hasBrief) {
+        const priorHtml = hasPrior
+          ? `<div style="margin-top:6px;"><strong>Prior Round Notes:</strong><ul style="margin:4px 0 0;padding-left:16px;">${state.modal.priorFeedback
+              .map((f) => `<li><span class="mono">${esc(f.type)}</span>: ${esc(f.note)}</li>`)
+              .join("")}</ul></div>`
+          : "";
         briefDrawer.innerHTML = `
           ${subtitle ? `<div>${esc(subtitle)}</div>` : ""}
           ${generationContext ? `<div><strong>Brief / Copy:</strong> ${esc(generationContext)}</div>` : ""}
+          ${priorHtml}
         `;
       } else {
         briefDrawer.innerHTML = "";
       }
       briefDrawer.classList.add("hidden");
     }
+
+    const compareBtn = $("#lb-compare-btn");
+    const comparePane = $("#lb-compare-pane");
+    const stageEl = $("#lightbox-stage");
+    if (stageEl) stageEl.classList.remove("is-comparing");
+    if (comparePane) comparePane.classList.add("hidden");
+    if (compareBtn) {
+      compareBtn.classList.toggle("hidden", isVideo || !compareRef);
+      compareBtn.classList.remove("is-active");
+      compareBtn.setAttribute("aria-pressed", "false");
+    }
+    updateQueueNavButtons("#lb-queue-prev", "#lb-queue-next", reviewItemId);
 
     lbTransform.naturalW = 0;
     lbTransform.naturalH = 0;
@@ -5971,7 +6123,24 @@
       : `<div class="small muted" style="padding:4px 2px;">No pins yet — tap anywhere on the ${isVideo ? "video frame" : "image"} to drop Pin #1.</div>`;
 
     const hasPins = pins.length > 0;
+    const atts = Array.isArray(state.modal.attachments) ? state.modal.attachments : [];
+    const decs = state.modal.attachmentDecisions || {};
+    const attBarHtml =
+      atts.length > 1
+        ? `<div class="lb-att-bar" aria-label="Per-attachment partial approval">${atts
+            .map((a, i) => {
+              const key = String(a.label || a.source || `att-${i}`);
+              const d = decs[key] || "";
+              return `<span class="lb-att-chip ${d === "approve" ? "is-approved" : d === "reject" ? "is-rejected" : ""}">
+                <span>${esc(String(a.label || `Item ${i + 1}`).slice(0, 26))}</span>
+                <button type="button" class="${d === "approve" ? "is-active-ok" : ""}" data-lb-att-decision="approve" data-lb-att-key="${esc(key)}" title="Approve this item">✓</button>
+                <button type="button" class="${d === "reject" ? "is-active-no" : ""}" data-lb-att-decision="reject" data-lb-att-key="${esc(key)}" title="Reject this item">✕</button>
+              </span>`;
+            })
+            .join("")}</div>`
+        : "";
     footer.innerHTML = `
+      ${attBarHtml}
       <div class="pins-tray">
         <div class="pins-tray-bar">
           <button type="button" class="pins-tray-toggle" id="lb-pins-tray-toggle" aria-expanded="${pinsTrayOpen ? "true" : "false"}">
@@ -6105,8 +6274,74 @@
     return out.join("\n");
   }
 
+  function formatAttachmentDecisionsNote(decisions) {
+    const entries = Object.entries(decisions || {}).filter(([, v]) => v === "approve" || v === "reject");
+    if (!entries.length) return "";
+    const ok = entries.filter(([, v]) => v === "approve").map(([k]) => k);
+    const no = entries.filter(([, v]) => v === "reject").map(([k]) => k);
+    const bits = [];
+    if (ok.length) bits.push(`Partial Approve: ${ok.join(", ")}`);
+    if (no.length) bits.push(`Partial Reject: ${no.join(", ")}`);
+    return bits.join(" | ");
+  }
+
+  function enhanceReaderBody() {
+    const bodyEl = $("#reader-body");
+    const tocEl = $("#reader-toc");
+    const tocBtn = $("#reader-toc-btn");
+    if (!bodyEl || !state.modal || state.modal.kind !== "reader") return;
+    const inlinePins = getReaderInlinePins(state.modal.targetId);
+    const pinnedIdxSet = new Set(inlinePins.map((p) => Number(p.blockIdx)));
+
+    if (!state.modal.diffMode) {
+      const blocks = Array.from(bodyEl.querySelectorAll("p, li, blockquote, h2, h3"));
+      blocks.forEach((el, idx) => {
+        if (el.querySelector(".reader-block-pin-btn")) return;
+        el.classList.add("reader-pinnable");
+        el.dataset.blockIdx = String(idx);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `reader-block-pin-btn${pinnedIdxSet.has(idx) ? " has-pin" : ""}`;
+        btn.dataset.pinBlock = String(idx);
+        btn.title = "Pin a note to this paragraph";
+        btn.textContent = "💬";
+        el.appendChild(btn);
+      });
+    }
+
+    const headings = Array.from(bodyEl.querySelectorAll("h1, h2, h3"));
+    if (tocEl && tocBtn) {
+      if (headings.length >= 2 && !state.modal.diffMode) {
+        tocBtn.classList.remove("hidden");
+        tocEl.innerHTML = headings
+          .map((h, i) => {
+            h.dataset.tocIdx = String(i);
+            const label = String(h.textContent || "").replace(/💬/g, "").trim().slice(0, 42);
+            return `<button type="button" class="reader-toc-chip" data-toc-jump="${i}">${esc(label)}</button>`;
+          })
+          .join("");
+      } else {
+        tocBtn.classList.add("hidden");
+        tocEl.classList.add("hidden");
+        tocEl.innerHTML = "";
+      }
+    }
+  }
+
+  function renderReaderBodyContent() {
+    const bodyEl = $("#reader-body");
+    if (!bodyEl || !state.modal || state.modal.kind !== "reader") return;
+    if (state.modal.diffMode && state.modal.prevMarkdown) {
+      bodyEl.innerHTML = renderLineDiffHtml(state.modal.prevMarkdown, state.modal.markdown || "");
+    } else {
+      bodyEl.innerHTML = renderMarkdownSafe(state.modal.markdown || state.modal.fallbackBrief || "No draft text yet.");
+    }
+    enhanceReaderBody();
+  }
+
   async function openReaderModal({
     targetId,
+    reviewItemId = "",
     targetType = "devblog",
     slug,
     anchor = "",
@@ -6116,36 +6351,55 @@
     metaBadgesHtml,
     markdown,
     fallbackBrief,
+    priorFeedback = [],
   }) {
     const cleanSlug = sanitizeSlug(slug);
+    const bucket = cacheKey === "prds" ? state.prdCache : state.devlogCache;
+    const storageKey = cacheKey === "prds" ? PRD_CACHE_KEY : DEVLOG_CACHE_KEY;
+    const cached = cleanSlug ? bucket[cleanSlug] : null;
+    const initialMd = markdown || (cached && (cached.markdown || cached.draft_markdown || cached.body)) || "";
+    const initialPrevMd = (cached && cached.prev_markdown) || "";
+
     state.modal = {
       kind: "reader",
       targetId: String(targetId || cleanSlug),
+      reviewItemId,
       targetType,
       slug: cleanSlug,
       anchor: anchor || "",
       title,
-      markdown: markdown || "",
+      markdown: initialMd || "",
+      prevMarkdown: initialPrevMd,
+      fallbackBrief: fallbackBrief || "",
+      priorFeedback: Array.isArray(priorFeedback) ? priorFeedback : [],
+      diffMode: false,
+      tocOpen: false,
       feedbackOpen: false,
     };
 
     $("#reader-title").textContent = title || "Article Reader";
     $("#reader-meta").innerHTML = metaBadgesHtml || "";
-    $("#reader-scroll").scrollTop = 0;
+    const scrollEl = $("#reader-scroll");
+    const savedScroll = !anchor ? (getReaderScrollMap()[cleanSlug || state.modal.targetId] || 0) : 0;
+    if (scrollEl) scrollEl.scrollTop = 0;
 
-    const bucket = cacheKey === "prds" ? state.prdCache : state.devlogCache;
-    const storageKey = cacheKey === "prds" ? PRD_CACHE_KEY : DEVLOG_CACHE_KEY;
-    const cached = cleanSlug ? bucket[cleanSlug] : null;
-    const initialMd = markdown || (cached && (cached.markdown || cached.draft_markdown || cached.body)) || "";
-    state.modal.markdown = initialMd || fallbackBrief || "";
+    const diffBtn = $("#reader-diff-btn");
+    if (diffBtn) {
+      diffBtn.classList.toggle("hidden", !initialPrevMd);
+      diffBtn.classList.remove("btn-amber");
+    }
+    const tocEl = $("#reader-toc");
+    if (tocEl) tocEl.classList.add("hidden");
+    updateQueueNavButtons("#reader-queue-prev", "#reader-queue-next", reviewItemId);
 
     if (initialMd) {
-      $("#reader-body").innerHTML = renderMarkdownSafe(initialMd);
+      renderReaderBodyContent();
       if (anchor) scrollToReaderAnchor(anchor);
+      else if (scrollEl && savedScroll > 0) requestAnimationFrame(() => { scrollEl.scrollTop = savedScroll; });
     } else if (cleanSlug) {
       $("#reader-body").innerHTML = `<p class="muted">Loading full document…</p>`;
     } else {
-      $("#reader-body").innerHTML = renderMarkdownSafe(fallbackBrief || "No draft text yet.");
+      renderReaderBodyContent();
     }
 
     renderReaderFooter();
@@ -6164,12 +6418,15 @@
             storageSet(storageKey, bucket);
             if (state.modal && state.modal.kind === "reader" && state.modal.slug === cleanSlug) {
               state.modal.markdown = fetchedMd;
+              state.modal.prevMarkdown = doc.prev_markdown || "";
+              if (diffBtn) diffBtn.classList.toggle("hidden", !state.modal.prevMarkdown);
               if (doc.title && (!title || title === cleanSlug)) {
                 state.modal.title = doc.title;
                 $("#reader-title").textContent = doc.title;
               }
-              $("#reader-body").innerHTML = renderMarkdownSafe(fetchedMd);
+              renderReaderBodyContent();
               if (anchor) scrollToReaderAnchor(anchor);
+              else if (scrollEl && savedScroll > 0) requestAnimationFrame(() => { scrollEl.scrollTop = savedScroll; });
             }
           } else if (state.modal && state.modal.kind === "reader" && state.modal.slug === cleanSlug) {
             $("#reader-body").innerHTML = renderMarkdownSafe(
@@ -6191,12 +6448,35 @@
     }
   }
 
+  function renderReaderInlinePinsList() {
+    const listEl = $("#reader-inline-pins");
+    if (!listEl || !state.modal || state.modal.kind !== "reader") return;
+    const pins = getReaderInlinePins(state.modal.targetId);
+    if (!pins.length) {
+      listEl.innerHTML = "";
+      return;
+    }
+    listEl.innerHTML = pins
+      .map(
+        (p, idx) => `<div class="reader-inline-pin-card" data-inline-pin-id="${esc(p.id)}">
+          <div class="reader-inline-pin-top">
+            <button type="button" class="reader-inline-pin-jump" data-jump-inline-pin="${esc(p.id)}" title="Jump to paragraph">💬 #${idx + 1}: ${esc((p.heading ? `[${p.heading}] ` : "") + (p.quote || "Pinned block"))}</button>
+            <button type="button" class="btn btn-ghost btn-sm" style="padding:1px 6px;min-height:auto;" data-del-inline-pin="${esc(p.id)}" title="Remove pin">×</button>
+          </div>
+          <textarea class="reader-inline-pin-note" data-inline-pin-note="${esc(p.id)}" placeholder="Note for this line…">${esc(p.note || "")}</textarea>
+        </div>`
+      )
+      .join("");
+  }
+
   function renderReaderFooter() {
     if (!state.modal || state.modal.kind !== "reader") return;
     const { targetId, feedbackOpen } = state.modal;
     const rawLatest = getLatestCommandFor(targetId, new Set(["APPROVE", "REQUEST_CHANGES", "COMMENT"]));
     const latest = rawLatest && !isCommandSupersededByItem(rawLatest, state.modal) ? rawLatest : null;
     const draft = getDraft(targetId);
+    const inlinePins = getReaderInlinePins(targetId);
+    const priorFb = Array.isArray(state.modal.priorFeedback) ? state.modal.priorFeedback : [];
 
     const fbWrap = $("#reader-feedback-wrap");
     if (fbWrap) {
@@ -6205,31 +6485,39 @@
         const existingTa = $("#reader-feedback-input");
         const alreadyMounted = existingTa && existingTa.dataset.draftId === String(targetId);
         if (!alreadyMounted) {
+          const priorHtml = priorFb.length
+            ? `<details class="reader-prior-notes" open><summary>Prior Round Notes (${priorFb.length})</summary><ul>${priorFb
+                .map((f) => `<li><span class="mono">${esc(f.type)}</span>: ${esc(f.note)}</li>`)
+                .join("")}</ul></details>`
+            : "";
           fbWrap.innerHTML = `<div class="feedback-drawer">
+            ${priorHtml}
             <div class="reader-feedback-header">
               <strong class="small">Edit Notes (auto-saved)</strong>
-              <button type="button" class="btn btn-sm btn-ghost" id="reader-quote-btn" title="Insert selected text or current section heading into notes">＋ Quote / Section</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="reader-quote-btn" title="Pin selected text or current section (Q)">＋ Pin Quote</button>
             </div>
-            <textarea id="reader-feedback-input" placeholder="Leave notes as you read — your scroll position stays put…" data-draft-id="${esc(targetId)}">${esc(draft)}</textarea>
+            <div class="reader-inline-pins" id="reader-inline-pins"></div>
+            <textarea id="reader-feedback-input" placeholder="Leave overall notes as you read — or click 💬 on any paragraph to pin it…" data-draft-id="${esc(targetId)}">${esc(draft)}</textarea>
             <div class="btn-row">
               <button type="button" class="btn btn-green" style="flex:1;" id="reader-approve-note-btn">Approve w/ Note</button>
-              <button type="button" class="btn btn-red" style="flex:1;" id="reader-send-edit-btn">Send Edit Request</button>
+              <button type="button" class="btn btn-red" style="flex:1;" id="reader-send-edit-btn">Send Edit${inlinePins.length ? ` (${inlinePins.length})` : ""}</button>
             </div>
           </div>`;
         }
+        renderReaderInlinePinsList();
       } else {
         fbWrap.classList.add("hidden");
         fbWrap.innerHTML = "";
       }
     }
 
-    const hasDraft = Boolean(draft && draft.trim());
+    const hasDraft = Boolean((draft && draft.trim()) || inlinePins.length);
     $("#reader-footer").innerHTML = `
       <div class="btn-row" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;">
         <button type="button" class="btn btn-sm" id="reader-footer-close">Close</button>
         <button type="button" class="btn btn-sm" id="reader-copy-btn">Copy</button>
         <button type="button" class="btn btn-sm btn-green" id="reader-approve-btn">Approve</button>
-        <button type="button" class="btn btn-sm ${feedbackOpen ? "btn-amber" : "btn-red"}" id="reader-edit-btn">${feedbackOpen ? "Hide Notes" : hasDraft ? "Edit ●" : "Edit"}</button>
+        <button type="button" class="btn btn-sm ${feedbackOpen ? "btn-amber" : "btn-red"}" id="reader-edit-btn">${feedbackOpen ? "Hide Notes" : hasDraft ? `Edit${inlinePins.length ? ` (${inlinePins.length})` : " ●"}` : "Edit"}</button>
       </div>
       ${latest ? `<div class="pill-row" style="justify-content:center;">${renderSyncStatusBadge(latest.sync_state)}</div>` : ""}
     `;
@@ -7393,19 +7681,68 @@
         requestAnimationFrame(() => fitLightboxToStage());
         return;
       }
+      if (ev.target.closest("#lb-queue-prev") && state.modal?.kind === "lightbox") {
+        navigateReviewQueue(-1);
+        return;
+      }
+      if (ev.target.closest("#lb-queue-next") && state.modal?.kind === "lightbox") {
+        navigateReviewQueue(1);
+        return;
+      }
+      if (ev.target.closest("#lb-compare-btn") && state.modal?.kind === "lightbox" && state.modal.compareRef) {
+        state.modal.compareOpen = !state.modal.compareOpen;
+        const stageEl = $("#lightbox-stage");
+        const pane = $("#lb-compare-pane");
+        const btn = $("#lb-compare-btn");
+        if (state.modal.compareOpen) {
+          const ref = state.modal.compareRef;
+          const img = $("#lb-compare-img");
+          const lbl = $("#lb-compare-label");
+          if (img) img.src = ref.full_url || ref.thumb_url || "";
+          if (lbl) lbl.textContent = ref.label || "Reference";
+        }
+        if (stageEl) stageEl.classList.toggle("is-comparing", state.modal.compareOpen);
+        if (pane) pane.classList.toggle("hidden", !state.modal.compareOpen);
+        if (btn) {
+          btn.classList.toggle("is-active", state.modal.compareOpen);
+          btn.setAttribute("aria-pressed", state.modal.compareOpen ? "true" : "false");
+        }
+        requestAnimationFrame(() => fitLightboxToStage());
+        return;
+      }
+      const attDecBtn = ev.target.closest("[data-lb-att-decision]");
+      if (attDecBtn && state.modal?.kind === "lightbox") {
+        const key = attDecBtn.dataset.lbAttKey;
+        const val = attDecBtn.dataset.lbAttDecision;
+        if (key && val) {
+          state.modal.attachmentDecisions = state.modal.attachmentDecisions || {};
+          if (state.modal.attachmentDecisions[key] === val) delete state.modal.attachmentDecisions[key];
+          else state.modal.attachmentDecisions[key] = val;
+          renderLightboxFooter();
+        }
+        return;
+      }
       if (ev.target.closest("#lightbox-approve-note-btn") && state.modal?.kind === "lightbox") {
         const ta = $("#lightbox-feedback-input");
         const tid = state.modal.targetId;
         const vHash = state.modal.cardVersionHash || state.modal.versionHash || "v1";
         const tType = state.modal.targetType;
-        const note = (ta ? ta.value : getDraft(tid)).trim();
+        const attDecs = state.modal.attachmentDecisions || {};
+        const attNote = formatAttachmentDecisionsNote(attDecs);
+        const note = [ta ? ta.value.trim() : getDraft(tid).trim(), attNote].filter(Boolean).join("\n");
         state.modal.feedbackOpen = false;
         if (!state.modal.returnToCast) closeModal();
         submitCommand({
           type: "APPROVE",
           target_id: tid,
           target_version: vHash,
-          payload: { decision: "approved", target_type: tType, version_hash: vHash, ...(note ? { note } : {}) },
+          payload: {
+            decision: "approved",
+            target_type: tType,
+            version_hash: vHash,
+            ...(note ? { note } : {}),
+            ...(Object.keys(attDecs).length ? { attachment_decisions: attDecs } : {}),
+          },
           clearDraftId: tid,
         });
         return;
@@ -7416,9 +7753,12 @@
         const vHash = state.modal.cardVersionHash || state.modal.versionHash || "v1";
         const tType = state.modal.targetType;
         const pins = getActiveLightboxPins();
-        const note = resolveSendBackNote(ta ? ta.value : getDraft(tid), pins);
+        const attDecs = state.modal.attachmentDecisions || {};
+        const attNote = formatAttachmentDecisionsNote(attDecs);
+        const baseNote = resolveSendBackNote(ta ? ta.value : getDraft(tid), pins);
+        const note = [baseNote, attNote].filter(Boolean).join("\n");
         if (!note) {
-          showToast("Write a brief note or drop a pin before sending back");
+          showToast("Write a brief note, mark an attachment, or drop a pin before sending back");
           if (ta) ta.focus();
           return;
         }
@@ -7433,6 +7773,7 @@
             target_type: tType,
             version_hash: vHash,
             ...(pins.length > 0 ? { pin_count: pins.length } : {}),
+            ...(Object.keys(attDecs).length ? { attachment_decisions: attDecs } : {}),
           },
           clearDraftId: tid,
         });
@@ -7440,6 +7781,105 @@
       }
 
       // Reader controls
+      if (ev.target.closest("#reader-queue-prev") && state.modal?.kind === "reader") {
+        navigateReviewQueue(-1);
+        return;
+      }
+      if (ev.target.closest("#reader-queue-next") && state.modal?.kind === "reader") {
+        navigateReviewQueue(1);
+        return;
+      }
+      if (ev.target.closest("#reader-toc-btn") && state.modal?.kind === "reader") {
+        state.modal.tocOpen = !state.modal.tocOpen;
+        const tocEl = $("#reader-toc");
+        if (tocEl) tocEl.classList.toggle("hidden", !state.modal.tocOpen);
+        return;
+      }
+      if (ev.target.closest("#reader-diff-btn") && state.modal?.kind === "reader" && state.modal.prevMarkdown) {
+        const scrollEl = $("#reader-scroll");
+        const prevTop = scrollEl ? scrollEl.scrollTop : 0;
+        state.modal.diffMode = !state.modal.diffMode;
+        const btn = $("#reader-diff-btn");
+        if (btn) btn.classList.toggle("btn-amber", state.modal.diffMode);
+        renderReaderBodyContent();
+        if (scrollEl) scrollEl.scrollTop = prevTop;
+        return;
+      }
+      const tocJump = ev.target.closest("[data-toc-jump]");
+      if (tocJump && state.modal?.kind === "reader") {
+        const idx = tocJump.dataset.tocJump;
+        const targetH = $(`#reader-body [data-toc-idx="${idx}"]`);
+        const scrollEl = $("#reader-scroll");
+        if (targetH && scrollEl) {
+          const sr = scrollEl.getBoundingClientRect();
+          const hr = targetH.getBoundingClientRect();
+          scrollEl.scrollTo({ top: Math.max(0, scrollEl.scrollTop + (hr.top - sr.top) - 16), behavior: "smooth" });
+        }
+        return;
+      }
+      const pinBlockBtn = ev.target.closest("[data-pin-block]");
+      if (pinBlockBtn && state.modal?.kind === "reader") {
+        const scrollEl = $("#reader-scroll");
+        const prevTop = scrollEl ? scrollEl.scrollTop : 0;
+        const bIdx = Number(pinBlockBtn.dataset.pinBlock);
+        const blockEl = pinBlockBtn.closest("[data-block-idx]");
+        const rawTxt = blockEl ? String(blockEl.textContent || "").replace(/💬/g, "").trim() : "";
+        let heading = "";
+        const bodyEl = $("#reader-body");
+        if (bodyEl && blockEl) {
+          const allH = Array.from(bodyEl.querySelectorAll("h1, h2, h3"));
+          for (const h of allH) {
+            if (h.compareDocumentPosition(blockEl) & Node.DOCUMENT_POSITION_FOLLOWING) {
+              heading = String(h.textContent || "").replace(/💬/g, "").trim();
+            }
+          }
+        }
+        const pins = getReaderInlinePins(state.modal.targetId);
+        const newPin = {
+          id: `cpin-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          blockIdx: bIdx,
+          heading: heading.slice(0, 60),
+          quote: rawTxt.replace(/\s+/g, " ").slice(0, 140),
+          note: "",
+        };
+        pins.push(newPin);
+        setReaderInlinePins(state.modal.targetId, pins);
+        pinBlockBtn.classList.add("has-pin");
+        state.modal.feedbackOpen = true;
+        renderReaderFooter();
+        if (scrollEl) scrollEl.scrollTop = prevTop;
+        const noteInp = $(`[data-inline-pin-note="${newPin.id}"]`);
+        if (noteInp) {
+          try { noteInp.focus({ preventScroll: true }); } catch { noteInp.focus(); }
+        }
+        if (scrollEl) scrollEl.scrollTop = prevTop;
+        return;
+      }
+      const jumpPinBtn = ev.target.closest("[data-jump-inline-pin]");
+      if (jumpPinBtn && state.modal?.kind === "reader") {
+        const pid = jumpPinBtn.dataset.jumpInlinePin;
+        const pin = getReaderInlinePins(state.modal.targetId).find((p) => p.id === pid);
+        const scrollEl = $("#reader-scroll");
+        const blockEl = pin ? $(`#reader-body [data-block-idx="${pin.blockIdx}"]`) : null;
+        if (blockEl && scrollEl) {
+          const sr = scrollEl.getBoundingClientRect();
+          const br = blockEl.getBoundingClientRect();
+          scrollEl.scrollTo({ top: Math.max(0, scrollEl.scrollTop + (br.top - sr.top) - 48), behavior: "smooth" });
+          blockEl.classList.remove("reader-anchor-hit");
+          void blockEl.offsetWidth;
+          blockEl.classList.add("reader-anchor-hit");
+          setTimeout(() => blockEl.classList.remove("reader-anchor-hit"), 2200);
+        }
+        return;
+      }
+      const delPinBtn = ev.target.closest("[data-del-inline-pin]");
+      if (delPinBtn && state.modal?.kind === "reader") {
+        const pid = delPinBtn.dataset.delInlinePin;
+        const nextPins = getReaderInlinePins(state.modal.targetId).filter((p) => p.id !== pid);
+        setReaderInlinePins(state.modal.targetId, nextPins);
+        renderReaderFooter();
+        return;
+      }
       if (ev.target.closest("#reader-close-btn") || ev.target.closest("#reader-footer-close")) {
         closeModal();
         return;
@@ -7518,14 +7958,21 @@
         const ta = $("#reader-feedback-input");
         const tid = state.modal.targetId;
         const tType = state.modal.targetType || "devblog";
-        const note = (ta ? ta.value : getDraft(tid)).trim();
+        const inlinePins = getReaderInlinePins(tid);
+        const note = formatReaderCombinedNote(ta ? ta.value : getDraft(tid), inlinePins);
+        setReaderInlinePins(tid, []);
         state.modal.feedbackOpen = false;
         closeModal();
         submitCommand({
           type: "APPROVE",
           target_id: tid,
           target_version: "v1",
-          payload: { decision: "approved", target_type: tType, ...(note ? { note } : {}) },
+          payload: {
+            decision: "approved",
+            target_type: tType,
+            ...(note ? { note } : {}),
+            ...(inlinePins.length ? { inline_pins: inlinePins } : {}),
+          },
           clearDraftId: tid,
         });
         return;
@@ -7534,19 +7981,25 @@
         const ta = $("#reader-feedback-input");
         const tid = state.modal.targetId;
         const tType = state.modal.targetType || "devblog";
-        const note = (ta ? ta.value : getDraft(tid)).trim();
+        const inlinePins = getReaderInlinePins(tid);
+        const note = formatReaderCombinedNote(ta ? ta.value : getDraft(tid), inlinePins);
         if (!note) {
-          showToast("Add an edit note before sending");
+          showToast("Add an edit note or pin a paragraph before sending");
           if (ta) ta.focus();
           return;
         }
+        setReaderInlinePins(tid, []);
         state.modal.feedbackOpen = false;
         closeModal();
         submitCommand({
           type: "REQUEST_CHANGES",
           target_id: tid,
           target_version: "v1",
-          payload: { note, target_type: tType },
+          payload: {
+            note,
+            target_type: tType,
+            ...(inlinePins.length ? { inline_pins: inlinePins } : {}),
+          },
           clearDraftId: tid,
         });
       }
@@ -7744,8 +8197,55 @@
       fetchView(state.tab);
     });
     window.addEventListener("offline", () => updateFreshnessPill());
+    // Persist Reader inline pin notes on input & save Reader scroll position
+    document.addEventListener("input", (ev) => {
+      const pinTa = ev.target.closest && ev.target.closest("[data-inline-pin-note]");
+      if (pinTa && state.modal?.kind === "reader") {
+        const pid = pinTa.dataset.inlinePinNote;
+        const pins = getReaderInlinePins(state.modal.targetId);
+        const found = pins.find((p) => p.id === pid);
+        if (found) {
+          found.note = pinTa.value;
+          setReaderInlinePins(state.modal.targetId, pins);
+        }
+      }
+    });
+    let readerScrollSaveTimer = null;
+    const readerScrollEl = $("#reader-scroll");
+    if (readerScrollEl) {
+      readerScrollEl.addEventListener(
+        "scroll",
+        () => {
+          if (!state.modal || state.modal.kind !== "reader") return;
+          const key = state.modal.slug || state.modal.targetId;
+          clearTimeout(readerScrollSaveTimer);
+          readerScrollSaveTimer = setTimeout(() => saveReaderScrollPos(key, readerScrollEl.scrollTop), 180);
+        },
+        { passive: true }
+      );
+    }
+
     window.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && state.modal) closeModal();
+      if (e.key === "Escape" && state.modal) {
+        closeModal();
+        return;
+      }
+      if (!state.modal || e.ctrlKey || e.metaKey || e.altKey) return;
+      const tag = (document.activeElement && document.activeElement.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+      const k = e.key.toLowerCase();
+      if (state.modal.kind === "reader") {
+        if (k === "e") { e.preventDefault(); $("#reader-edit-btn")?.click(); }
+        else if (k === "q") { e.preventDefault(); $("#reader-quote-btn")?.click(); }
+        else if (k === "d" && state.modal.prevMarkdown) { e.preventDefault(); $("#reader-diff-btn")?.click(); }
+        else if (e.key === "ArrowLeft") { navigateReviewQueue(-1); }
+        else if (e.key === "ArrowRight") { navigateReviewQueue(1); }
+      } else if (state.modal.kind === "lightbox") {
+        if (k === "e") { e.preventDefault(); $("#lightbox-flag-btn")?.click(); }
+        else if (k === "c" && state.modal.compareRef) { e.preventDefault(); $("#lb-compare-btn")?.click(); }
+        else if (e.key === "ArrowLeft") { navigateReviewQueue(-1); }
+        else if (e.key === "ArrowRight") { navigateReviewQueue(1); }
+      }
     });
     window.addEventListener("resize", () => {
       if (state.modal?.kind === "lightbox" && lbTransform.mode === "fit" && !state.modal.draftPin && lbTransform.naturalW > 0) {
