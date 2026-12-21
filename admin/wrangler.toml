@@ -34,6 +34,10 @@ database_name = "cyborgshadow-portal-db"
 database_id = "6fccaa86-1abc-41ad-a17b-9cb22f43e3da"
 migrations_dir = "migrations"
 
+[[r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "cyborgshadow-portal-media"
+
 [[queues.producers]]
 binding = "JOBS_QUEUE"
 queue = "cyborgshadow-portal-jobs"
