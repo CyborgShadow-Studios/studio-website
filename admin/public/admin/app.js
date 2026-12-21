@@ -2418,11 +2418,159 @@
     `;
   }
 
+  function renderStorefrontPeerChartHtml(channels) {
+    const active = (channels || []).filter((ch) => !ch.spoiler_locked);
+    if (!active.length) return "";
+    const maxViews = Math.max(1, ...active.map((c) => Number(c.views || 0)));
+    const maxDl = Math.max(1, ...active.map((c) => Number(c.downloads || 0)));
+    const demoCh = active.find((c) => String(c.channel_id || "").startsWith("steam_demo_") || /steam demo/i.test(String(c.name || "")));
+
+    const rowsHtml = active.map((ch) => {
+      const vw = Number(ch.views || 0);
+      const dl = ch.downloads != null ? Number(ch.downloads) : null;
+      const vwPct = vw > 0 ? Math.max(3, Math.round((vw / maxViews) * 100)) : 0;
+      const dlPct = dl != null && dl > 0 ? Math.max(3, Math.round((dl / maxDl) * 100)) : 0;
+      const extras = [];
+      if (ch.wishlists != null && Number(ch.wishlists) > 0) extras.push(`WL: ${ch.wishlists}`);
+      if (ch.followers != null && Number(ch.followers) > 0) extras.push(`Fol: ${ch.followers}`);
+      if (ch.free_licenses != null && Number(ch.free_licenses) > 0) extras.push(`Free Lic: ${ch.free_licenses} (incl. bots)`);
+      if (ch.median_playtime) extras.push(`Median: ${ch.median_playtime}`);
+      const vwLbl = ch.views_label || "Views";
+      const dlLbl = ch.downloads_label || "Downloads";
+      return `
+        <div class="peer-chart-row">
+          <div class="peer-chart-row-head">
+            <strong>${esc(ch.name)}</strong>
+            <span class="small muted mono">${esc(extras.join(" · ") || ch.review_queue || "")}</span>
+          </div>
+          <div class="peer-bars">
+            <div class="peer-bar-line">
+              <span class="muted">${esc(vwLbl)}</span>
+              <div class="peer-bar-track"><div class="peer-bar-fill tone-blue" style="width:${vwPct}%;"></div></div>
+              <span class="mono" style="text-align:right;">${esc(vw)}</span>
+            </div>
+            ${dl != null ? `
+              <div class="peer-bar-line">
+                <span class="muted">${esc(dlLbl)}</span>
+                <div class="peer-bar-track"><div class="peer-bar-fill tone-green" style="width:${dlPct}%;"></div></div>
+                <span class="mono" style="text-align:right;">${esc(dl)}</span>
+              </div>
+            ` : ""}
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    let funnelHtml = "";
+    if (demoCh && demoCh.free_licenses != null) {
+      const imp = Number(demoCh.views || 0);
+      const lic = Number(demoCh.free_licenses || 0);
+      const ply = Number(demoCh.downloads || 0);
+      const playRate = imp > 0 ? `${((ply / imp) * 100).toFixed(1)}% of impressions` : "—";
+      funnelHtml = `
+        <div class="peer-funnel-strip">
+          <div class="stat-mini">
+            <div class="small muted">Demo Impressions</div>
+            <div class="stat-mini-val mono">${esc(imp)}</div>
+            <div class="small muted">Steam store visibility</div>
+          </div>
+          <div class="stat-mini">
+            <div class="small muted">Free Licenses (incl. bots)</div>
+            <div class="stat-mini-val mono" style="color:var(--amber);">${esc(lic)}</div>
+            <div class="small muted">Includes addlicense bots</div>
+          </div>
+          <div class="stat-mini">
+            <div class="small muted">Unique Players (Real)</div>
+            <div class="stat-mini-val mono" style="color:var(--green);">${esc(ply)}</div>
+            <div class="small muted">${esc(playRate)}${demoCh.median_playtime ? ` · ${esc(demoCh.median_playtime)} med` : ""}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="peer-chart">
+        <div class="peer-chart-head">
+          <div>
+            <strong style="font-size:13px;">Storefront Relative Peer Comparison</strong>
+            <div class="small muted">Normalized to highest peer per metric · Steam Demo tracks real Unique Players separately from bot-inflated Free Licenses</div>
+          </div>
+          <div class="peer-chart-legend">
+            <span class="peer-legend-item"><span class="peer-legend-dot" style="background:var(--blue, #58a6ff);"></span>Views / Impressions</span>
+            <span class="peer-legend-item"><span class="peer-legend-dot" style="background:var(--green, #38c976);"></span>Real Players / Downloads</span>
+          </div>
+        </div>
+        <div class="peer-chart-rows">${rowsHtml}</div>
+        ${funnelHtml}
+      </div>
+    `;
+  }
+
+  function renderSocialsPeerChartHtml(rawPlatforms) {
+    if (!Array.isArray(rawPlatforms) || !rawPlatforms.length) return "";
+    const rows = rawPlatforms.map((m) => {
+      const views = Number(m.views || 0);
+      const eng = Number(m.likes || 0) + Number(m.reposts || 0) + Number(m.replies || 0);
+      const fol = Number(m.followers || 0);
+      return { name: m.name || "Platform", views, eng, fol, downloads: m.downloads, free_licenses: m.free_licenses };
+    }).sort((a, b) => (b.views - a.views) || (b.eng - a.eng) || (b.fol - a.fol));
+
+    const maxViews = Math.max(1, ...rows.map((r) => r.views));
+    const maxEng = Math.max(1, ...rows.map((r) => r.eng));
+    const rowsHtml = rows.map((r) => {
+      const vwPct = r.views > 0 ? Math.max(3, Math.round((r.views / maxViews) * 100)) : 0;
+      const engPct = r.eng > 0 ? Math.max(3, Math.round((r.eng / maxEng) * 100)) : 0;
+      const meta = [];
+      if (r.fol > 0) meta.push(`Fol: ${r.fol}`);
+      if (r.downloads != null && Number(r.downloads) > 0) meta.push(`Players/DL: ${r.downloads}`);
+      if (r.free_licenses != null && Number(r.free_licenses) > 0) meta.push(`Free Lic: ${r.free_licenses}`);
+      return `
+        <div class="peer-chart-row">
+          <div class="peer-chart-row-head">
+            <strong>${esc(r.name)}</strong>
+            <span class="small muted mono">${esc(meta.join(" · ") || "—")}</span>
+          </div>
+          <div class="peer-bars">
+            <div class="peer-bar-line">
+              <span class="muted">Reach/Views</span>
+              <div class="peer-bar-track"><div class="peer-bar-fill tone-blue" style="width:${vwPct}%;"></div></div>
+              <span class="mono" style="text-align:right;">${esc(r.views)}</span>
+            </div>
+            <div class="peer-bar-line">
+              <span class="muted">Engagement</span>
+              <div class="peer-bar-track"><div class="peer-bar-fill tone-amber" style="width:${engPct}%;"></div></div>
+              <span class="mono" style="text-align:right;">${esc(r.eng)}</span>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    return `
+      <div class="peer-chart">
+        <div class="peer-chart-head">
+          <div>
+            <strong style="font-size:13px;">Cross-Platform Relative Peer Comparison</strong>
+            <div class="small muted">Side-by-side reach &amp; engagement across all ${rows.length} channels</div>
+          </div>
+          <div class="peer-chart-legend">
+            <span class="peer-legend-item"><span class="peer-legend-dot" style="background:var(--blue, #58a6ff);"></span>Reach / Views</span>
+            <span class="peer-legend-item"><span class="peer-legend-dot" style="background:var(--amber, #f0b429);"></span>Engagement</span>
+          </div>
+        </div>
+        <div class="peer-chart-rows">${rowsHtml}</div>
+      </div>
+    `;
+  }
+
   function renderStorefrontCardHtml(ch) {
     const dl = ch.downloads != null ? ch.downloads : "—";
     const wl = ch.wishlists != null ? ch.wishlists : "—";
     const vw = ch.views != null ? ch.views : "—";
+    const dlLbl = ch.downloads_label || "Downloads";
+    const vwLbl = ch.views_label || "Views";
     const fCls = freshnessPillClass(ch.freshness_status);
+    const isLiveQueue = String(ch.review_queue || "").toUpperCase().startsWith("LIVE");
     return `
       <article class="storefront-card">
         <div class="list-item-row">
@@ -2434,12 +2582,14 @@
         </div>
         <div class="pill-row">
           <span class="pill pill-blue">${esc(ch.live_build || "TBD")}</span>
-          <span class="pill ${ch.spoiler_locked ? "pill-muted" : ch.review_queue === "LIVE" ? "pill-green" : "pill-amber"}">${esc(ch.review_queue || "")}</span>
+          <span class="pill ${ch.spoiler_locked ? "pill-muted" : isLiveQueue ? "pill-green" : "pill-amber"}">${esc(ch.review_queue || "")}</span>
+          ${ch.free_licenses != null ? `<span class="pill pill-amber mono">${esc(ch.free_licenses)} Free Lic (incl. bots)</span>` : ""}
+          ${ch.median_playtime ? `<span class="pill pill-muted mono">${esc(ch.median_playtime)} median</span>` : ""}
         </div>
         <div class="storefront-stats-row">
-          <div class="stat-mini"><div class="small muted">Downloads</div><div class="stat-mini-val mono">${esc(dl)}</div></div>
+          <div class="stat-mini"><div class="small muted">${esc(dlLbl)}</div><div class="stat-mini-val mono">${esc(dl)}</div></div>
           <div class="stat-mini"><div class="small muted">Wishlists</div><div class="stat-mini-val mono">${esc(wl)}</div></div>
-          <div class="stat-mini"><div class="small muted">Views</div><div class="stat-mini-val mono">${esc(vw)}</div></div>
+          <div class="stat-mini"><div class="small muted">${esc(vwLbl)}</div><div class="stat-mini-val mono">${esc(vw)}</div></div>
         </div>
         ${ch.notes ? `<div class="small muted">${esc(ch.notes)}</div>` : ""}
         <div class="btn-row">
@@ -2994,11 +3144,16 @@
           <span class="pill ${freshnessPillClass(rollupFresh.status)}">${esc(rollupFresh.label)}</span>
         </div>
         <div class="metrics-grid-2">
-          <div class="metric-card"><div class="small muted">Downloads</div><div class="metric-num mono">${esc(totals.downloads)}</div></div>
+          <div class="metric-card">
+            <div class="small muted">Real Players / DL</div>
+            <div class="metric-num mono">${esc(totals.downloads)}</div>
+            ${totals.free_licenses ? `<div class="small muted">+ ${esc(totals.free_licenses)} Steam free licenses (incl. bots)</div>` : ""}
+          </div>
           <div class="metric-card"><div class="small muted">Wishlists</div><div class="metric-num mono">${esc(totals.wishlists)}</div></div>
-          <div class="metric-card"><div class="small muted">Store Views</div><div class="metric-num mono">${esc(totals.views)}</div></div>
+          <div class="metric-card"><div class="small muted">Store Views / Imp</div><div class="metric-num mono">${esc(totals.views)}</div></div>
           <div class="metric-card"><div class="small muted">Followers / Patrons</div><div class="metric-num mono">${esc(totals.followers_patrons)}</div></div>
         </div>
+        ${renderStorefrontPeerChartHtml(channels)}
         <div class="storefront-grid">
           ${channels.map(renderStorefrontCardHtml).join("")}
         </div>
@@ -3580,6 +3735,7 @@
           <h2 class="card-title">${esc(g.short_code)} · Storefronts &amp; Living PRD</h2>
           ${g.prd_slug ? `<button type="button" class="btn btn-sm btn-amber" data-open-prd="${esc(g.prd_slug)}">Open Living PRD</button>` : ""}
         </div>
+        ${renderStorefrontPeerChartHtml(storefronts)}
         <div class="storefront-grid">
           ${storefronts.map(renderStorefrontCardHtml).join("")}
         </div>
@@ -4304,6 +4460,7 @@
       (acc, p) => {
         if (typeof p.views === "number") acc.views += p.views;
         if (typeof p.downloads === "number") acc.downloads += p.downloads;
+        if (typeof p.free_licenses === "number") acc.free_licenses += p.free_licenses;
         if (typeof p.wishlists === "number") acc.wishlists += p.wishlists;
         if (typeof p.followers === "number") acc.followers += p.followers;
         if (typeof p.likes === "number") acc.likes += p.likes;
@@ -4311,7 +4468,7 @@
         if (typeof p.replies === "number") acc.replies += p.replies;
         return acc;
       },
-      { views: 0, downloads: 0, wishlists: 0, followers: 0, likes: 0, reposts: 0, replies: 0 }
+      { views: 0, downloads: 0, free_licenses: 0, wishlists: 0, followers: 0, likes: 0, reposts: 0, replies: 0 }
     );
 
     const queue = normalizeSocialCalendar(view);
@@ -4359,9 +4516,9 @@
           <div class="small muted">Across Steam, itch, X, GJ, Threads, Patreon</div>
         </div>
         <div class="metric-card">
-          <strong class="small muted">Demo Downloads</strong>
+          <strong class="small muted">Demo Players / DL</strong>
           <div class="metric-num">${totals.downloads}</div>
-          <div class="small muted">Steam WL: ${totals.wishlists} (Valve queue)</div>
+          <div class="small muted">Steam WL: ${totals.wishlists}${totals.free_licenses ? ` · ${totals.free_licenses} Steam free lic (incl. bots)` : ""}</div>
         </div>
         <div class="metric-card">
           <strong class="small muted">Audience / Followers</strong>
@@ -4374,6 +4531,7 @@
           <div class="small muted">${totals.likes} likes · ${totals.reposts} reposts · ${totals.replies} replies</div>
         </div>
       </div>
+      ${renderSocialsPeerChartHtml(rawPlatforms)}
       <div class="metrics-grid-2">
         ${rawPlatforms
           .map((m) => {
@@ -4397,10 +4555,12 @@
                 : m.followers != null
                 ? `${m.followers} followers`
                 : m.downloads != null
-                ? `${m.downloads} downloads`
+                ? `${m.downloads} players`
                 : "0";
             const bits = [];
-            if (m.downloads != null) bits.push(`DL: ${m.downloads}`);
+            if (m.downloads != null) bits.push(m.unique_players != null ? `Players: ${m.downloads}` : `DL: ${m.downloads}`);
+            if (m.free_licenses != null) bits.push(`Free Lic: ${m.free_licenses} (incl. bots)`);
+            if (m.median_playtime) bits.push(`Med: ${m.median_playtime}`);
             if (m.wishlists != null) bits.push(`WL: ${m.wishlists}`);
             if (m.followers != null) bits.push(`Fol: ${m.followers}`);
             if (m.likes != null) bits.push(`Likes: ${m.likes}`);

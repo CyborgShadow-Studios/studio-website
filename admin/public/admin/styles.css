@@ -2440,6 +2440,99 @@ button {
   font-weight: 800;
 }
 
+.peer-chart {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.peer-chart-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.peer-chart-legend {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--muted);
+}
+.peer-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.peer-legend-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  display: inline-block;
+}
+.peer-chart-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.peer-chart-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.peer-chart-row-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+}
+.peer-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.peer-bar-line {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr) 54px;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+}
+.peer-bar-track {
+  height: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.peer-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  min-width: 2px;
+  transition: width 0.25s ease;
+}
+.peer-bar-fill.tone-blue { background: var(--blue, #58a6ff); }
+.peer-bar-fill.tone-green { background: var(--green, #38c976); }
+.peer-bar-fill.tone-amber { background: var(--amber, #f0b429); }
+.peer-bar-fill.tone-muted { background: rgba(160, 174, 192, 0.55); }
+.peer-funnel-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+@media (max-width: 520px) {
+  .peer-funnel-strip {
+    grid-template-columns: 1fr;
+  }
+}
+
 .decision-card {
   background: var(--bg-card);
   border: 1px solid var(--border-warm);
