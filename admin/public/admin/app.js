@@ -825,8 +825,16 @@
     }
   }
 
+  const viewAbortControllers = {};
+
   async function fetchView(tabName, { forceNetwork = false } = {}) {
     if (!TABS.includes(tabName)) return;
+    if (viewAbortControllers[tabName]) {
+      try { viewAbortControllers[tabName].abort(); } catch {}
+    }
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    if (ctrl) viewAbortControllers[tabName] = ctrl;
+    const signal = ctrl ? ctrl.signal : undefined;
     const meta = state.viewMeta[tabName] || { etag: null, fetchedAt: 0 };
     const headers = {};
     if (!forceNetwork && meta.etag) {
@@ -839,10 +847,11 @@
         credentials: "same-origin",
         cache: "no-store",
         headers,
+        signal,
       });
       if (tabName === "pulse" && res.status === 404) {
         apiView = "pulse";
-        res = await fetch("/admin/api/views/pulse", { credentials: "same-origin", cache: "no-store", headers });
+        res = await fetch("/admin/api/views/pulse", { credentials: "same-origin", cache: "no-store", headers, signal });
       }
 
       if (res.status === 401) {
@@ -906,6 +915,7 @@
         renderTabIfSafe(tabName);
       }
     } catch (err) {
+      if (err && err.name === "AbortError") return;
       if (!state.backendError) {
         state.backendError = `Backend Sync Error (${err && err.message ? err.message : "network failure"})`;
       }
@@ -1123,6 +1133,9 @@
         } else if (baseLow === "pending_review" || baseLow === "awaiting_review" || baseLow === "needs review") {
           statusLabel = "Needs Review";
         }
+      } else if (baseLow === "partial_published") {
+        const pubs = Array.isArray(post.published_platforms) && post.published_platforms.length ? post.published_platforms.join(", ") : "API platforms";
+        statusLabel = `Live (${pubs}) · Browser pending`;
       } else {
         statusLabel = "Published (LIVE)";
       }
@@ -4518,7 +4531,7 @@
         <div class="metric-card">
           <strong class="small muted">Demo Players / DL</strong>
           <div class="metric-num">${totals.downloads}</div>
-          <div class="small muted">Steam WL: ${totals.wishlists}${totals.free_licenses ? ` · ${totals.free_licenses} Steam free lic (incl. bots)` : ""}</div>
+          <div class="small muted">Steam WL: ${totals.wishlists}${totals.wishlists > 0 ? " · Coming Soon + Demo Live" : ""}${totals.free_licenses ? ` · ${totals.free_licenses} Steam free lic` : ""}</div>
         </div>
         <div class="metric-card">
           <strong class="small muted">Audience / Followers</strong>
