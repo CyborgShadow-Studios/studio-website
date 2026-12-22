@@ -2968,10 +2968,11 @@
         </div>`;
     }).join("");
     const ms = (road.milestones || []).map((m) => {
-      const d = Date.parse(m.date || "");
+      const d = Date.parse(String(m.date || "").length === 10 ? `${m.date}T17:00:00Z` : (m.date || ""));
       const when = d ? new Date(d).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "America/New_York" }) : "";
       return `<div class="small"><span class="pill ${m.state === "met" ? "pill-green" : "pill-muted"}">${m.state === "met" ? "Met" : "Open"}</span> ${esc(when)} · ${esc(m.label)}</div>`;
     }).join("");
+    const later = (road.future_decisions || []).map((f) => `<div class="small" style="margin-top:4px;"><strong>${esc(f.title)}</strong>${f.note ? `<div class="muted">${esc(f.note)}</div>` : ""}</div>`).join("");
     const truth = (road.truth || []).map((t) => `
       <div class="list-item-row"><span class="muted small">${esc(t.label)}</span><strong>${esc(t.value)}</strong></div>
       <div class="small muted" style="margin:-2px 0 6px;">${esc(t.source)} · ${esc(roadAgeText(t.as_of))}</div>`).join("");
@@ -2992,6 +2993,7 @@
           <div>
             <div class="list-item"><strong class="small">What is true today</strong>${truth || '<div class="small muted">No build data.</div>'}</div>
             <div class="list-item"><strong class="small">Dates</strong>${ms}</div>
+            ${later ? `<div class="list-item"><strong class="small">Later decisions</strong><div class="small muted">Nothing needed from you now.</div>${later}</div>` : ""}
             <div class="list-item"><strong class="small">Read from</strong><div class="pill-row" style="margin-top:4px;">${src}</div></div>
           </div>
         </div>
