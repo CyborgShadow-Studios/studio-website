@@ -4530,8 +4530,8 @@
 
   function renderJourneyHtml(j) {
     if (!j || j.error) return j && j.error ? `<div class="card"><div class="small muted">${esc(j.error)}</div></div>` : "";
-    const chipClass = { live: "pill-green", scheduled: "pill-blue", held: "pill-muted", needs_approval: "pill-amber", no_record: "pill-muted" };
-    const chipText = { live: "Live", scheduled: "Scheduled", held: "Held", needs_approval: "Needs approval", no_record: "No record" };
+    const chipClass = { live: "pill-green", scheduled: "pill-blue", held: "pill-muted", needs_approval: "pill-amber", no_record: "pill-muted", skipped: "pill-muted" };
+    const chipText = { live: "Live", scheduled: "Scheduled", held: "Held", needs_approval: "Needs approval", no_record: "No record", skipped: "Skipped" };
     const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
     const dayRow = (r) => {
       const d = new Date(`${r.date}T17:00:00Z`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "America/New_York" });
