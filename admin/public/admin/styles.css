@@ -3482,3 +3482,11 @@ button {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
+
+/* Road to launch */
+.road-card .road-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 14px; }
+.road-step { display: flex; gap: 12px; align-items: flex-start; }
+.road-num { flex: none; width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--border, #2a3042); display: flex; align-items: center; justify-content: center; font-weight: 600; }
+.road-you .road-num { background: rgba(229, 169, 60, 0.18); border-color: rgba(229, 169, 60, 0.6); color: var(--amber-bright, #e5a93c); }
+.road-body { min-width: 0; flex: 1; }
+@media (max-width: 768px) { .road-card .road-grid { grid-template-columns: minmax(0, 1fr); } }
