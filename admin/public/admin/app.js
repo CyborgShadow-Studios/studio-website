@@ -4550,7 +4550,7 @@
     const skip = (j.approval && j.approval.skip_approval_kinds) || [];
     return `<section class="card card-lantern journey-card" aria-label="Posting journey">
       <h2 class="card-title">Posting journey</h2>
-      <div class="pill-row"><span class="pill ${rwClass}">${esc(rw.days || 0)} days of approved posts · ${rwText}</span>
+      <div class="pill-row"><span class="pill ${rwClass}" style="white-space:normal;">${esc(rw.days || 0)} days of approved posts · ${rwText}</span>
         <span class="pill pill-muted">${esc(j.ideas_in_inbox || 0)} ideas waiting</span>
         <span class="pill ${waiting.length ? "pill-amber" : "pill-muted"}">${waiting.length} posts need your approval</span></div>
       <div class="small muted" style="margin:6px 0;">Games posting now: ${games}. New posts need your approval${skip.length ? ` except: ${esc(skip.join(", "))}` : ""}. ${esc(j.missed_days_note || "")}</div>
