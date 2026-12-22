@@ -2973,6 +2973,7 @@
       return `<div class="small"><span class="pill ${m.state === "met" ? "pill-green" : "pill-muted"}">${m.state === "met" ? "Met" : "Open"}</span> ${esc(when)} · ${esc(m.label)}</div>`;
     }).join("");
     const later = (road.future_decisions || []).map((f) => `<div class="small" style="margin-top:4px;"><strong>${esc(f.title)}</strong>${f.note ? `<div class="muted">${esc(f.note)}</div>` : ""}</div>`).join("");
+    const after = (road.post_launch || []).map((f) => `<div class="small" style="margin-top:4px;"><strong>${esc(f.title)}</strong>${f.note ? `<div class="muted">${esc(f.note)}</div>` : ""}</div>`).join("");
     const truth = (road.truth || []).map((t) => `
       <div class="list-item-row"><span class="muted small">${esc(t.label)}</span><strong>${esc(t.value)}</strong></div>
       <div class="small muted" style="margin:-2px 0 6px;">${esc(t.source)} · ${esc(roadAgeText(t.as_of))}</div>`).join("");
@@ -2994,6 +2995,7 @@
             <div class="list-item"><strong class="small">What is true today</strong>${truth || '<div class="small muted">No build data.</div>'}</div>
             <div class="list-item"><strong class="small">Dates</strong>${ms}</div>
             ${later ? `<div class="list-item"><strong class="small">Later decisions</strong><div class="small muted">Nothing needed from you now.</div>${later}</div>` : ""}
+            ${after ? `<details class="list-item"><summary class="small"><strong>After 1.0 (${(road.post_launch || []).length})</strong></summary>${after}</details>` : ""}
             <div class="list-item"><strong class="small">Read from</strong><div class="pill-row" style="margin-top:4px;">${src}</div></div>
           </div>
         </div>
