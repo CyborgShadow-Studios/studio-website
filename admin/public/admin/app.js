@@ -2925,6 +2925,79 @@
     }
   }
 
+  function roadAgeText(iso) {
+    const t = Date.parse(iso || "");
+    if (!t) return "never read";
+    const h = Math.max(0, (Date.now() - t) / 3600000);
+    if (h < 1) return `${Math.max(1, Math.round(h * 60))}m ago`;
+    if (h < 48) return `${Math.round(h)}h ago`;
+    return `${Math.round(h / 24)}d ago`;
+  }
+
+  function renderRoadToLaunchHtml(road) {
+    if (!road || !Array.isArray(road.steps)) return "";
+    const sum = road.summary || { you: 0, ai: 0, external: 0 };
+    const steps = road.steps;
+    const stale = (road.sources || []).filter((x) => x.stale);
+    const headline = sum.you
+      ? `${sum.you} ${sum.you === 1 ? "thing needs" : "things need"} you. The studio has the other ${sum.ai + sum.external}.`
+      : `Nothing needs you right now. The studio has all ${sum.ai + sum.external} steps.`;
+    const ownerChip = (o) =>
+      o === "you" ? '<span class="pill pill-amber">You</span>'
+      : o === "external" ? '<span class="pill pill-muted">Outside</span>'
+      : '<span class="pill pill-blue">Studio</span>';
+    const stateChip = (st) => {
+      const map = { running: ["Running", "pill-green"], ready: ["Ready", "pill-muted"], waiting: ["Waiting", "pill-muted"], blocked: ["Blocked", "pill-red"], hold: ["On hold", "pill-muted"] };
+      const m = map[st];
+      return m ? `<span class="pill ${m[1]}">${m[0]}</span>` : "";
+    };
+    const rows = steps.map((s) => {
+      const act = s.owner === "you" && s.action && s.action.target
+        ? `<button type="button" class="btn btn-sm btn-primary" data-action-target="${esc(s.action.target)}">${esc(s.action.label || "Open")}</button>`
+        : "";
+      const waits = (s.waits_on || []).length ? `<span class="pill pill-muted">Waits on ${s.waits_on.join(", ")}</span>` : "";
+      return `
+        <div class="list-item road-step${s.owner === "you" ? " road-you" : ""}">
+          <div class="road-num">${s.n}</div>
+          <div class="road-body">
+            <div class="list-item-row"><strong>${esc(s.title)}</strong></div>
+            <div class="pill-row" style="margin:4px 0;">${ownerChip(s.owner)}${stateChip(s.state)}${waits}<span class="pill pill-muted mono">${esc(s.id)}</span></div>
+            <div class="small muted">${esc(s.reason || "")}</div>
+            ${act ? `<div style="margin-top:6px;">${act}</div>` : ""}
+          </div>
+        </div>`;
+    }).join("");
+    const ms = (road.milestones || []).map((m) => {
+      const d = Date.parse(m.date || "");
+      const when = d ? new Date(d).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "America/New_York" }) : "";
+      return `<div class="small"><span class="pill ${m.state === "met" ? "pill-green" : "pill-muted"}">${m.state === "met" ? "Met" : "Open"}</span> ${esc(when)} · ${esc(m.label)}</div>`;
+    }).join("");
+    const truth = (road.truth || []).map((t) => `
+      <div class="list-item-row"><span class="muted small">${esc(t.label)}</span><strong>${esc(t.value)}</strong></div>
+      <div class="small muted" style="margin:-2px 0 6px;">${esc(t.source)} · ${esc(roadAgeText(t.as_of))}</div>`).join("");
+    const src = (road.sources || []).map((x) => `<span class="pill ${x.stale ? "pill-red" : "pill-muted"}">${esc(x.name)} · ${esc(roadAgeText(x.as_of))}${x.stale ? " · stale" : ""}</span>`).join(" ");
+    const days = road.days_remaining != null ? `${road.days_remaining} days${road.business_days_remaining != null ? ` · ${road.business_days_remaining} business days` : ""}` : "";
+    return `
+      <section class="card card-lantern road-card" aria-label="Road to launch">
+        <div class="list-item-row">
+          <div>
+            <h2 class="card-title">Road to launch</h2>
+            <div class="small muted">${esc(days)}${road.hidden_lower_priority ? ` · ${road.hidden_lower_priority} lower-priority items not shown` : ""}</div>
+          </div>
+        </div>
+        <div style="margin:8px 0;"><strong>${esc(headline)}</strong></div>
+        ${stale.length ? `<div class="small" style="color:#ff9c9c;margin-bottom:6px;">Stale: ${esc(stale.map((x) => x.name).join(", "))}. These steps may be out of date.</div>` : ""}
+        <div class="road-grid">
+          <div>${rows || '<div class="small muted">No open steps.</div>'}</div>
+          <div>
+            <div class="list-item"><strong class="small">What is true today</strong>${truth || '<div class="small muted">No build data.</div>'}</div>
+            <div class="list-item"><strong class="small">Dates</strong>${ms}</div>
+            <div class="list-item"><strong class="small">Read from</strong><div class="pill-row" style="margin-top:4px;">${src}</div></div>
+          </div>
+        </div>
+      </section>`;
+  }
+
   function renderPulseStudioHtml(view) {
     const northStar = view.launch_north_star || {};
     const studio = view.studio || {};
@@ -3012,6 +3085,8 @@
           </form>
         ` : ""}
       </div>
+
+      ${renderRoadToLaunchHtml((view.road_to_launch || {})[view.active_ship_focus || "t1"])}
 
       ${renderLivePipelineCardHtml(view.live_pipeline, "studio")}
 
@@ -3651,6 +3726,7 @@
     }
 
     return heroCardHtml + `
+      ${renderRoadToLaunchHtml((view.road_to_launch || {})[g.key])}
       ${renderLivePipelineCardHtml(g.live_pipeline, g.key)}
 
       <div class="card">
