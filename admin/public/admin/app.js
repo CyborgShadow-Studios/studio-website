@@ -1183,6 +1183,34 @@
     });
   }
 
+  const WORK_DONE_EVIDENCE_MIN_LEN = 12;
+
+  function canMarkWorkItemDone(item) {
+    if (!item) return false;
+    const status = String(item.status || "").trim().toLowerCase();
+    if (status === "done") return false;
+    const owner = String(item.owner || "").trim().toLowerCase();
+    return owner === "brandon" || status === "pending_review";
+  }
+
+  function formatWorkItemStageText(item) {
+    const stages = Array.isArray(item?.pipeline_stages)
+      ? item.pipeline_stages.map((s) => String(s || "").trim()).filter(Boolean)
+      : [];
+    if (stages.length > 0) {
+      const rawIdx = Number(item.current_stage_index || 0);
+      const idx = Number.isFinite(rawIdx) ? Math.max(0, Math.min(rawIdx, stages.length - 1)) : 0;
+      return `Stage ${idx + 1}/${stages.length}: ${stages[idx]}`;
+    }
+    const spec = String(item?.specialist || "").trim();
+    const st = String(item?.status || "todo").trim();
+    return spec ? `Stage: ${spec} (${st})` : `Stage: ${st}`;
+  }
+
+  function isWorkDoneEvidenceValid(raw) {
+    return String(raw || "").trim().length >= WORK_DONE_EVIDENCE_MIN_LEN;
+  }
+
   function getEffectiveWorkItem(item) {
     const id = String(item.id || "");
     const latest = getLatestCommandFor(id, new Set(["update_work_item"]));
@@ -1193,6 +1221,7 @@
       status: p.status ? String(p.status) : item.status,
       owner: p.owner ? String(p.owner) : item.owner,
       note: p.note !== undefined ? String(p.note) : item.note,
+      evidence: p.evidence !== undefined ? String(p.evidence) : item.evidence,
       sync_state: latest.sync_state,
     };
   }
@@ -5064,7 +5093,13 @@
                 <div class="list-item-row">
                   <span class="small muted">Owner: ${esc(w.owner)} · ${esc(w.prd_ref || "")}</span>
                   <div class="pill-row">
-                    ${!isDone ? `<button type="button" class="btn btn-sm btn-green" data-work-status-btn="${esc(w.id)}" data-next-status="done">Mark Done</button>` : `<button type="button" class="btn btn-sm" data-work-status-btn="${esc(w.id)}" data-next-status="todo">Reopen</button>`}
+                    ${
+                      isDone
+                        ? `<button type="button" class="btn btn-sm" data-work-status-btn="${esc(w.id)}" data-next-status="todo">Reopen</button>`
+                        : canMarkWorkItemDone(w)
+                        ? `<button type="button" class="btn btn-sm btn-green" data-work-status-btn="${esc(w.id)}" data-next-status="done">Mark Done</button>`
+                        : `<span class="small muted">${esc(formatWorkItemStageText(w))}</span>`
+                    }
                     ${w.action_target ? ( /^https?:\/\//i.test(w.action_target) ? `<a class="btn btn-sm" href="${esc(w.action_target)}" target="_blank" rel="noopener noreferrer">${esc(w.action_label || "Open")} ↗</a>` : `<button type="button" class="btn btn-sm" data-action-target="${esc(w.action_target)}">${esc(w.action_label || "Open")}</button>` ) : ""}
                   </div>
                 </div>
@@ -6918,6 +6953,53 @@
     `;
   }
 
+  function openWorkDoneModal(workId) {
+    const rawItems = (state.views.qa && state.views.qa.prd_work_items && state.views.qa.prd_work_items.items) || [];
+    const item = rawItems.map(getEffectiveWorkItem).find((w) => String(w.id) === String(workId));
+    const wid = String(workId || "");
+    state.modal = {
+      kind: "work_done",
+      workId: wid,
+      title: String(item?.title || wid),
+      game: String(item?.game || ""),
+      priority: String(item?.priority || ""),
+      evidence: getDraft("work-done:" + wid) || "",
+    };
+    renderWorkDoneModal();
+    $("#work-done-modal").classList.remove("hidden");
+    setTimeout(() => $("#work-done-evidence-input")?.focus({ preventScroll: true }), 20);
+  }
+
+  function renderWorkDoneModal() {
+    if (!state.modal || state.modal.kind !== "work_done") return;
+    const m = state.modal;
+    const gCode = (GAME_ID_TO_KEY[m.game] || m.game || "").toUpperCase();
+    $("#work-done-modal-title").textContent = `Mark Done · ${m.workId}`;
+    $("#work-done-modal-meta").innerHTML = `
+      ${gCode ? `<span class="pill pill-blue mono">${esc(gCode)}</span>` : ""}
+      ${m.priority ? `<span class="pill ${m.priority === "P0" ? "pill-red" : m.priority === "P1" ? "pill-amber" : "pill-muted"} mono">${esc(m.priority)}</span>` : ""}
+      <span class="small muted">${esc(m.title)}</span>
+    `;
+    const evVal = String(m.evidence || "");
+    const trimmedLen = evVal.trim().length;
+    const valid = isWorkDoneEvidenceValid(evVal);
+    $("#work-done-modal-body").innerHTML = `
+      <div class="reader-body" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="list-item">
+          <label class="small muted" for="work-done-evidence-input">What proves this is done?</label>
+          <textarea id="work-done-evidence-input" data-draft-id="work-done:${esc(m.workId)}" placeholder="Build, commit, or film name (at least 12 characters)…">${esc(evVal)}</textarea>
+          <div class="small muted" id="work-done-evidence-hint">${trimmedLen}/${WORK_DONE_EVIDENCE_MIN_LEN} characters minimum</div>
+        </div>
+      </div>
+    `;
+    $("#work-done-modal-footer").innerHTML = `
+      <div class="btn-row-2">
+        <button type="button" class="btn btn-sm" id="work-done-footer-close">Cancel</button>
+        <button type="button" class="btn btn-sm btn-green" id="work-done-confirm-btn" ${valid ? "" : "disabled"}>Confirm</button>
+      </div>
+    `;
+  }
+
   function refreshModalFooterSyncState() {
     if (!state.modal) return;
     if (state.modal.kind === "lightbox") {
@@ -6931,6 +7013,10 @@
     } else if (state.modal.kind === "reader") renderReaderFooter();
     else if (state.modal.kind === "cast") renderCastModal();
     else if (state.modal.kind === "playtest") renderPlaytestModal();
+    else if (state.modal.kind === "work_done") {
+      const confirmBtn = $("#work-done-confirm-btn");
+      if (confirmBtn) confirmBtn.disabled = !isWorkDoneEvidenceValid(state.modal.evidence);
+    }
   }
 
   function pauseLightboxVideo() {
@@ -6963,6 +7049,8 @@
     if (castModal) castModal.classList.add("hidden");
     const ptModal = $("#playtest-modal");
     if (ptModal) ptModal.classList.add("hidden");
+    const wdModal = $("#work-done-modal");
+    if (wdModal) wdModal.classList.add("hidden");
     if (state.dirtyTabs.has(state.tab)) {
       renderTabIfSafe(state.tab);
     }
@@ -7782,11 +7870,36 @@
       if (workStatusBtn) {
         const wid = workStatusBtn.dataset.workStatusBtn;
         const nextSt = workStatusBtn.dataset.nextStatus;
+        if (nextSt === "done") {
+          openWorkDoneModal(wid);
+          return;
+        }
         submitCommand({
           type: "update_work_item",
           target_id: wid,
           target_version: "v1",
           payload: { item_id: wid, status: nextSt },
+        });
+        return;
+      }
+
+      if (ev.target.closest("#work-done-modal-close") || ev.target.closest("#work-done-footer-close")) {
+        closeModal();
+        return;
+      }
+      if (ev.target.closest("#work-done-confirm-btn") && state.modal?.kind === "work_done") {
+        const m = state.modal;
+        const inputEl = $("#work-done-evidence-input");
+        const evidence = String(inputEl ? inputEl.value : m.evidence || "").trim();
+        if (!isWorkDoneEvidenceValid(evidence)) return;
+        const wid = m.workId;
+        closeModal();
+        submitCommand({
+          type: "update_work_item",
+          target_id: wid,
+          target_version: "v1",
+          payload: { item_id: wid, status: "done", evidence },
+          clearDraftId: "work-done:" + wid,
         });
         return;
       }
@@ -8392,6 +8505,14 @@
       const el = ev.target;
       if (el && el.id === "lb-pin-note-input" && state.modal?.kind === "lightbox" && state.modal.draftPin) {
         state.modal.draftPin.note = el.value;
+      }
+      if (el && el.id === "work-done-evidence-input" && state.modal?.kind === "work_done") {
+        state.modal.evidence = el.value;
+        const valid = isWorkDoneEvidenceValid(el.value);
+        const confirmBtn = $("#work-done-confirm-btn");
+        if (confirmBtn) confirmBtn.disabled = !valid;
+        const hintEl = $("#work-done-evidence-hint");
+        if (hintEl) hintEl.textContent = `${el.value.trim().length}/${WORK_DONE_EVIDENCE_MIN_LEN} characters minimum`;
       }
       if (el && el.dataset && el.dataset.draftId) {
         setDraft(el.dataset.draftId, el.value);
