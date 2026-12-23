@@ -5,6 +5,15 @@ compatibility_date = "2026-10-01"
 workers_dev = true
 preview_urls = false
 
+# /admin has its own, longer route, so the admin page is not affected.
+[[routes]]
+pattern = "cyborgshadow.com/*"
+zone_name = "cyborgshadow.com"
+
+[[routes]]
+pattern = "www.cyborgshadow.com/*"
+zone_name = "cyborgshadow.com"
+
 [assets]
 directory = "../"
 binding = "ASSETS"
