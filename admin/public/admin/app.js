@@ -8056,6 +8056,18 @@
         return;
       }
 
+      // A card with options is only approved by picking one of them.
+      const plainApproveBtn = ev.target.closest(
+        "[data-approve-with-note], #lightbox-approve-btn, #lightbox-approve-note-btn, #reader-approve-btn, #reader-approve-note-btn"
+      );
+      if (plainApproveBtn) {
+        const choiceItem = findReviewItemByTargetOrId(plainApproveBtn.dataset.approveWithNote || state.modal?.targetId);
+        if (choiceItem && choiceItem.options.length > 0) {
+          showToast("Pick one of the options on the card to approve it.");
+          return;
+        }
+      }
+
       const approveWithNoteBtn = ev.target.closest("[data-approve-with-note]");
       if (approveWithNoteBtn) {
         const tid = approveWithNoteBtn.dataset.approveWithNote;
@@ -8080,11 +8092,15 @@
         const optId = approveOptBtn.dataset.optionId || "";
         const optLabel = approveOptBtn.dataset.optionLabel || approveOptBtn.textContent.trim();
         const item = findReviewItemByTargetOrId(tid);
+        const ta = state.openFeedbackIds.has(tid) ? approveOptBtn.closest(".review-card")?.querySelector("textarea") : null;
+        const note = ta ? ta.value.trim() : "";
+        const choice = { targetId: tid, versionHash: vHash, optionId: optId, optionLabel: optLabel, note, clearDraftId: note ? tid : "" };
         if (item && item.heavy) {
-          openHeavyApproveModal({ item, targetId: tid, versionHash: vHash, optionId: optId, optionLabel: optLabel });
+          openHeavyApproveModal({ item, ...choice });
           return;
         }
-        submitReviewApproveCommand({ targetId: tid, versionHash: vHash, optionId: optId, optionLabel: optLabel });
+        state.openFeedbackIds.delete(tid);
+        submitReviewApproveCommand(choice);
         return;
       }
 
