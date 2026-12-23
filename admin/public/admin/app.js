@@ -31,6 +31,8 @@
     { id: "t2", label: "T2" },
     { id: "t3", label: "T3" },
     { id: "t4", label: "T4" },
+    { id: "t5", label: "T5" },
+    { id: "t6", label: "T6" },
   ];
 
   const GAME_KEY_TO_ID = {
@@ -892,10 +894,23 @@
       }
     }
     if (Array.isArray(reg.pulse_subtabs) && reg.pulse_subtabs.length > 0) {
-      PULSE_SUBTABS = reg.pulse_subtabs.map((t) => ({
+      const tabs = reg.pulse_subtabs.map((t) => ({
         id: String(t.id),
         label: String(t.label || t.id.toUpperCase()),
       }));
+      const seen = new Set(tabs.map((t) => t.id));
+      for (const extraId of ["t5", "t6"]) {
+        if (!seen.has(extraId)) {
+          const regGame = Array.isArray(reg.games)
+            ? reg.games.find((g) => g && g.key === extraId)
+            : null;
+          tabs.push({
+            id: extraId,
+            label: String((regGame && regGame.label) || extraId.toUpperCase()),
+          });
+        }
+      }
+      PULSE_SUBTABS = tabs;
     }
   }
 
@@ -1024,6 +1039,8 @@
 
       if (tabName === state.tab && changed) {
         renderTabIfSafe(tabName);
+      } else if (tabName === "review" && state.tab === "pulse" && changed) {
+        renderTabIfSafe("pulse");
       }
     } catch (err) {
       if (err && err.name === "AbortError") return;
@@ -1112,57 +1129,108 @@
 
   /* ---- View Normalizers ---- */
 
+  function resolveReviewItemCommandState(it) {
+    const targetId = String((it && (it.target_id || it.id)) || "");
+    const candidateTargets = [
+      targetId,
+      String((it && it.id) || ""),
+      ...(String((it && it.target_type) || "").toLowerCase() === "devblog" ||
+      String((it && it.category) || "").toLowerCase().includes("devblog")
+        ? [String((it && it.asset_id) || ""), String((it && it.slug) || "")]
+        : []),
+    ].filter(Boolean);
+    const latestCmd = getLatestCommandFor(
+      candidateTargets,
+      new Set(["APPROVE", "APPROVE_GATE", "REQUEST_CHANGES", "COMMENT", "DEFER"])
+    );
+    let status = String((it && it.status) || "unreviewed").toLowerCase();
+    let note = String((it && it.note) || "");
+    let syncState = null;
+    let deferredUntil = "";
+    const todayEt = getEasternTodayDateStr();
+
+    if (it && it.deferred_until && /^\d{4}-\d{2}-\d{2}$/.test(String(it.deferred_until).trim())) {
+      const rawUntil = String(it.deferred_until).trim();
+      if (rawUntil > todayEt) {
+        status = "deferred";
+        deferredUntil = rawUntil;
+      }
+    }
+
+    if (latestCmd && !isCommandSupersededByItem(latestCmd, it)) {
+      syncState = latestCmd.sync_state;
+      if (latestCmd.type === "APPROVE" || latestCmd.type === "APPROVE_GATE") {
+        status = "approved";
+        deferredUntil = "";
+        if (latestCmd.payload && latestCmd.payload.note) {
+          note = String(latestCmd.payload.note);
+        }
+      } else if (latestCmd.type === "REQUEST_CHANGES" || latestCmd.type === "COMMENT") {
+        status = "needs_edit";
+        deferredUntil = "";
+        if (latestCmd.payload && latestCmd.payload.note) {
+          note = String(latestCmd.payload.note);
+        }
+      } else if (latestCmd.type === "DEFER") {
+        const untilStr = String((latestCmd.payload && latestCmd.payload.until) || "").trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(untilStr) && untilStr > todayEt) {
+          status = "deferred";
+          deferredUntil = untilStr;
+        }
+      }
+    }
+
+    const isDeferred = status === "deferred" && Boolean(deferredUntil);
+    return { targetId, status, note, syncState, deferredUntil, isDeferred };
+  }
+
+  function extractReviewTargetIdFromAction(actionTarget) {
+    const raw = String(actionTarget || "").trim();
+    const m = raw.match(/^#review\?(?:.*&)?item=([^&#]+)/i);
+    if (!m) return "";
+    try {
+      return decodeURIComponent(m[1]).trim();
+    } catch {
+      return m[1].trim();
+    }
+  }
+
+  function filterDeferredNeedsYou(items) {
+    const list = Array.isArray(items) ? items : [];
+    if (!list.length) return list;
+    const reviewById = new Map();
+    if (state.views.review) {
+      for (const ri of normalizeReviewItems(state.views.review)) {
+        for (const key of [ri.id, ri.target_id, ri.work_item_id]) {
+          const k = String(key || "").trim();
+          if (k && !reviewById.has(k)) reviewById.set(k, ri);
+        }
+      }
+    }
+    return list.filter((it) => {
+      if (!it) return false;
+      const linkedReviewId = extractReviewTargetIdFromAction(it.action_target);
+      const candidateKeys = [
+        String(it.target_id || "").trim(),
+        String(it.id || "").trim(),
+        linkedReviewId,
+      ].filter(Boolean);
+      for (const k of candidateKeys) {
+        const matched = reviewById.get(k);
+        if (matched) return !matched.isDeferred;
+      }
+      const fallbackTarget = it.target_id || it.id || linkedReviewId;
+      return !resolveReviewItemCommandState({
+        ...it,
+        target_id: fallbackTarget,
+      }).isDeferred;
+    });
+  }
+
   function normalizeReviewItems(view) {
     const raw = (view && (view.items || view.deck || view.cards)) || [];
     return raw.map((it) => {
-      const targetId = String(it.target_id || it.id || "");
-      const candidateTargets = [
-        targetId,
-        String(it.id || ""),
-        ...(String(it.target_type || "").toLowerCase() === "devblog" || String(it.category || "").toLowerCase().includes("devblog")
-          ? [String(it.asset_id || ""), String(it.slug || "")]
-          : []),
-      ].filter(Boolean);
-      const latestCmd = getLatestCommandFor(
-        candidateTargets,
-        new Set(["APPROVE", "APPROVE_GATE", "REQUEST_CHANGES", "COMMENT", "DEFER"])
-      );
-      let status = String(it.status || "unreviewed").toLowerCase();
-      let note = String(it.note || "");
-      let syncState = null;
-      let deferredUntil = "";
-      const todayEt = getEasternTodayDateStr();
-
-      if (it.deferred_until && /^\d{4}-\d{2}-\d{2}$/.test(String(it.deferred_until).trim())) {
-        const rawUntil = String(it.deferred_until).trim();
-        if (rawUntil > todayEt) {
-          status = "deferred";
-          deferredUntil = rawUntil;
-        }
-      }
-
-      if (latestCmd && !isCommandSupersededByItem(latestCmd, it)) {
-        syncState = latestCmd.sync_state;
-        if (latestCmd.type === "APPROVE" || latestCmd.type === "APPROVE_GATE") {
-          status = "approved";
-          deferredUntil = "";
-          if (latestCmd.payload && latestCmd.payload.note) {
-            note = String(latestCmd.payload.note);
-          }
-        } else if (latestCmd.type === "REQUEST_CHANGES" || latestCmd.type === "COMMENT") {
-          status = "needs_edit";
-          deferredUntil = "";
-          if (latestCmd.payload && latestCmd.payload.note) {
-            note = String(latestCmd.payload.note);
-          }
-        } else if (latestCmd.type === "DEFER") {
-          const untilStr = String((latestCmd.payload && latestCmd.payload.until) || "").trim();
-          if (/^\d{4}-\d{2}-\d{2}$/.test(untilStr) && untilStr > todayEt) {
-            status = "deferred";
-            deferredUntil = untilStr;
-          }
-        }
-      }
+      const { targetId, status, note, syncState, deferredUntil, isDeferred } = resolveReviewItemCommandState(it);
 
       const catLow = String(it.category || it.type || "").toLowerCase();
       const targetLow = String(it.target_type || "").toLowerCase();
@@ -1177,7 +1245,6 @@
         bucket = "story_art";
       }
 
-      const isDeferred = status === "deferred" && Boolean(deferredUntil);
       const isPending =
         status === "unreviewed" ||
         status === "pending_review" ||
@@ -2480,7 +2547,8 @@
     return null;
   }
 
-  function renderActionRowHtml(item) {
+  function renderActionRowHtml(item, opts = {}) {
+    const isNeedsYou = Boolean(opts && typeof opts === "object" && opts.isNeedsYou);
     const target = String(item.action_target || "");
     const isExt = /^https?:\/\//i.test(target);
     const prio = item.priority ? `<span class="pill ${item.priority === "P0" ? "pill-red" : item.priority === "P1" ? "pill-amber" : "pill-muted"} mono">${esc(item.priority)}</span>` : "";
@@ -2489,6 +2557,14 @@
     const daysBadge = item.days_waiting != null ? `<span class="pill pill-violet">${esc(item.days_waiting)}d waiting</span>` : "";
     const stLower = String(item.status || "").toLowerCase();
     const isRowBlocked = Boolean(item.is_blocked);
+    const isBrandonOrReview =
+      String(item.owner || "").toLowerCase() === "brandon" ||
+      Boolean(item.awaiting_review) ||
+      stLower === "pending_review";
+    const ownerOrSpecialistBadge =
+      isNeedsYou && isBrandonOrReview
+        ? `<span class="pill pill-amber">You</span>`
+        : renderSpecialistBadgeHtml(item.specialist);
     const liveStatusPill =
       stLower === "in_progress"
         ? `<span class="pill pill-green mono">🟢 Running</span>`
@@ -2503,7 +2579,7 @@
           ${gameCode}
           ${wbsPill}
           ${prio}
-          ${renderSpecialistBadgeHtml(item.specialist)}
+          ${ownerOrSpecialistBadge}
           ${daysBadge}
           <span class="small muted">${esc(item.pillar || item.detail || "")}</span>
         </div>
@@ -3047,7 +3123,7 @@
 
     const studio = view.studio || {};
     const gamesMap = view.games && !Array.isArray(view.games) ? view.games : {};
-    const needsYouCount = (studio.needs_you || []).length;
+    const needsYouCount = filterDeferredNeedsYou(studio.needs_you || []).length;
 
     const subnavHtml = `
       <div class="pulse-subnav" role="tablist" aria-label="Pulse Views">
@@ -3056,13 +3132,13 @@
           let badge = "";
           if (st.id === "studio") {
             badge = needsYouCount ? `<span class="pill pill-amber mono">${needsYouCount}</span>` : "";
+          } else if (st.id === "t5" || st.id === "t6") {
+            badge = `<span class="pill pill-muted">Pre</span>`;
           } else {
             const g = gamesMap[st.id];
             if (g) {
-              const paused = st.id !== "t5" && st.id !== "t6" && isGamePaused(g.id || st.id, view);
-              badge = st.id === "t5" || st.id === "t6"
-                ? `<span class="pill pill-muted">Pre</span>`
-                : paused
+              const paused = isGamePaused(g.id || st.id, view);
+              badge = paused
                 ? `<span class="pill pill-muted" title="Paused">⏸</span>`
                 : `<span class="pill ${readinessPillClass(g.readiness_light)} mono">${esc(g.pct)}%</span>`;
             }
@@ -3202,7 +3278,7 @@
   function renderPulseStudioHtml(view) {
     const northStar = view.launch_north_star || {};
     const studio = view.studio || {};
-    const needsYou = studio.needs_you || [];
+    const needsYou = filterDeferredNeedsYou(studio.needs_you || []);
     const aiStudio = studio.ai_studio || [];
     const waitingExt = studio.waiting_external || [];
     const gamesSummary = studio.games_summary || [];
@@ -3306,7 +3382,7 @@
           </div>
         </div>
         <div class="list-stack">
-          ${nowReady.length ? nowReady.map(renderActionRowHtml).join("") : `<div class="small muted">No unblocked Now items waiting on Brandon right now.</div>`}
+          ${nowReady.length ? nowReady.map((x) => renderActionRowHtml(x, { isNeedsYou: true })).join("") : `<div class="small muted">No unblocked Now items waiting on Brandon right now.</div>`}
         </div>
         <div class="horizon-trays-bar">
           <button type="button" class="horizon-tray-btn ${showNext ? "is-active" : ""}" data-toggle-horizon="next">
@@ -3325,19 +3401,19 @@
         ${showNext ? `
           <div class="horizon-tray-panel">
             <div class="small" style="color:#8ec5ff;font-weight:700;">Next Wave Ready (${nextReady.length})</div>
-            <div class="list-stack">${nextReady.length ? nextReady.map(renderActionRowHtml).join("") : `<div class="small muted">No unblocked Next items.</div>`}</div>
+            <div class="list-stack">${nextReady.length ? nextReady.map((x) => renderActionRowHtml(x, { isNeedsYou: true })).join("") : `<div class="small muted">No unblocked Next items.</div>`}</div>
           </div>
         ` : ""}
         ${showLater ? `
           <div class="horizon-tray-panel">
             <div class="small muted" style="font-weight:700;">Later / 2028 Horizon (${laterReady.length})</div>
-            <div class="list-stack">${laterReady.length ? laterReady.map(renderActionRowHtml).join("") : `<div class="small muted">No unblocked Later items.</div>`}</div>
+            <div class="list-stack">${laterReady.length ? laterReady.map((x) => renderActionRowHtml(x, { isNeedsYou: true })).join("") : `<div class="small muted">No unblocked Later items.</div>`}</div>
           </div>
         ` : ""}
         ${showBlocked ? `
           <div class="horizon-tray-panel">
             <div class="small" style="color:#ff9c9c;font-weight:700;">Waiting on Upstream Blockers (${waitingUpstream.length})</div>
-            <div class="list-stack">${waitingUpstream.length ? waitingUpstream.map(renderActionRowHtml).join("") : `<div class="small muted">Nothing waiting on upstream.</div>`}</div>
+            <div class="list-stack">${waitingUpstream.length ? waitingUpstream.map((x) => renderActionRowHtml(x, { isNeedsYou: true })).join("") : `<div class="small muted">Nothing waiting on upstream.</div>`}</div>
           </div>
         ` : ""}
       </div>
@@ -3826,7 +3902,7 @@
             <div>
               <div class="pill-row">
                 <span class="pill pill-amber mono">${esc(g.short_code)}</span>
-                <span class="pill pill-muted">${esc(g.readiness_label)}</span>
+                <span class="pill pill-muted">${esc(g.readiness_label || "Pre-Production")}</span>
                 <span class="pill pill-red">🔒 Spoiler-Locked Canon</span>
               </div>
               <h2 class="card-title" style="margin-top:8px;">${esc(g.title)}</h2>
@@ -3851,6 +3927,12 @@
             <strong class="small">Pre-Production Milestones</strong>
             ${(cb.milestones || []).map((m) => `<div class="small muted">• ${esc(m)}</div>`).join("")}
           </div>
+          ${!(g.counts && g.counts.total > 0) ? `
+            <div class="list-item">
+              <strong class="small">Work Items</strong>
+              <div class="small muted">No work items yet.</div>
+            </div>
+          ` : ""}
           <div class="small" style="color:#ff9c9c;">${esc(cb.spoiler_guardrail || "")}</div>
         </div>
       `;
@@ -3863,7 +3945,7 @@
     const dpMeta = playtestLabel(dp.status);
     const counts = g.counts || { p0_open: 0, p1_open: 0, p2_open: 0, done: 0, total: 0 };
     const pillars = g.pillars || [];
-    const needsYou = g.needs_you || [];
+    const needsYou = filterDeferredNeedsYou(g.needs_you || []);
     const aiStudio = g.ai_studio || [];
     const waitingExt = g.waiting_external || [];
     const storefronts = g.storefronts || [];
@@ -3972,7 +4054,7 @@
           <h2 class="card-title" style="color:var(--amber-bright);">${esc(g.short_code)} · Needs You (${needsYou.length})</h2>
         </div>
         <div class="list-stack">
-          ${needsYou.length ? needsYou.map(renderActionRowHtml).join("") : `<div class="small muted">No items waiting on Brandon for ${esc(g.short_code)}.</div>`}
+          ${needsYou.length ? needsYou.map((x) => renderActionRowHtml(x, { isNeedsYou: true })).join("") : `<div class="small muted">No items waiting on Brandon for ${esc(g.short_code)}.</div>`}
         </div>
       </div>
 
