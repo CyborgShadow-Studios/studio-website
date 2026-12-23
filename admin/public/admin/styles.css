@@ -664,6 +664,60 @@ button {
   gap: 8px;
 }
 
+.review-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.review-toolbar .filter-strip {
+  padding-bottom: 2px;
+}
+
+.review-sort-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.review-unblocks-line {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(88, 166, 255, 0.08);
+  border-left: 2px solid var(--blue);
+  overflow-wrap: anywhere;
+}
+
+.review-unblocks-link {
+  color: #8cc4ff;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.review-unblocks-link:hover {
+  color: #b7dbff;
+}
+
+.review-options-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.review-option-btn {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  white-space: normal;
+  line-height: 1.3;
+  padding: 9px 12px;
+}
+
 /* World Tab: Story Art Horizontal Sequence & Cast Grid */
 .scene-strip {
   display: flex;
