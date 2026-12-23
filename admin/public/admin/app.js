@@ -3196,6 +3196,7 @@
         <div><strong>${esc(short(d.date))}${d.end && d.end !== d.date ? ` to ${esc(short(d.end))}` : ""}${d.time ? ` · ${esc(d.time)}` : ""}</strong> · ${esc(d.title)}</div>
         ${mine && d.you_do ? `<div class="date-do">${esc(d.you_do)}</div>` : ""}
         ${d.note ? `<div class="small muted" style="overflow-wrap:anywhere;">${esc(d.note)}</div>` : ""}
+        ${(Array.isArray(d.links) ? d.links : []).map((g) => `<div class="small" style="margin-top:6px;">${esc(g.title)}</div><div class="pill-row">${(g.items || []).filter((x) => /^https:\/\//.test(x.url || "")).map((x) => `<a class="btn btn-sm btn-ghost" href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.label)}</a>`).join("")}</div>`).join("")}
         ${/^https:\/\//.test(d.link || "") ? `<a class="btn btn-sm btn-ghost" href="${esc(d.link)}" target="_blank" rel="noopener">Open</a>` : /^#[a-z]+$/.test(d.link || "") ? `<button type="button" class="btn btn-sm btn-ghost" data-tab="${esc(d.link.slice(1))}">See it on ${esc(d.link[1].toUpperCase() + d.link.slice(2))}</button>` : ""}
       </div>`;
     };
