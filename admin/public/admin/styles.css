@@ -444,6 +444,12 @@ button {
   gap: 8px;
 }
 
+.btn-row-4 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
 /* Horizontal Filter Pill Strip */
 .filter-strip {
   display: flex;
@@ -584,7 +590,7 @@ button {
 /* Review Cards */
 .review-grid {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
 }
 
@@ -595,10 +601,20 @@ button {
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .review-card.is-approved { border-color: rgba(56, 201, 118, 0.4); }
 .review-card.is-needs-edit { border-color: rgba(239, 91, 91, 0.45); }
+.review-card.is-deferred { border-color: rgba(88, 166, 255, 0.4); }
+
+.review-card code {
+  background: rgba(255, 255, 255, 0.08);
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 0.9em;
+}
 
 .review-thumb-wrap {
   position: relative;
@@ -635,6 +651,7 @@ button {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
 }
 
 .feedback-drawer {
@@ -2184,6 +2201,10 @@ button {
 
   .review-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .btn-row-4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 
   .prd-list {

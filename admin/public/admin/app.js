@@ -157,8 +157,11 @@
     devlogCache: {},
     prdCache: {},
     reviewFilter: "needs_review",
+    reviewGameFilter: "all",
     hidePausedReviews: true,
     openFeedbackIds: new Set(),
+    openDeferIds: new Set(),
+    deferSelectedDays: new Map(),
     pulseSubTab: "studio",
     gamePulseView: "overview",
     wbsCriticalOnly: false,
@@ -426,6 +429,111 @@
     return match;
   }
 
+  function getEasternTodayDateStr(nowMs = Date.now()) {
+    try {
+      const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "America/New_York",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).formatToParts(new Date(nowMs));
+      const y = parts.find((p) => p.type === "year")?.value;
+      const m = parts.find((p) => p.type === "month")?.value;
+      const d = parts.find((p) => p.type === "day")?.value;
+      if (y && m && d) return `${y}-${m}-${d}`;
+    } catch {
+      // Fallback to local calendar date
+    }
+    const dt = new Date(nowMs);
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, "0");
+    const d = String(dt.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+
+  function computeDeferUntilDate(days, nowMs = Date.now()) {
+    const offsetDays = Math.max(1, Number(days) || 3);
+    return getEasternTodayDateStr(nowMs + offsetDays * 86400000);
+  }
+
+  function deriveReviewItemKind(item) {
+    if (!item || typeof item !== "object") return "review";
+    const rg = item.review_gate && typeof item.review_gate === "object"
+      ? `${item.review_gate.kind || ""} ${item.review_gate.tier || ""} ${item.review_gate.decision || ""}`
+      : String(item.review_gate || "");
+    const rawKind = String(item.kind || "").toLowerCase();
+    const id = String(item.work_item_id || item.item_id || item.target_id || item.id || "").toLowerCase();
+    const assetId = String(item.asset_id || "").toLowerCase();
+    const cat = String(item.category || "").toLowerCase();
+    const targetType = String(item.target_type || "").toLowerCase();
+    const title = String(item.title || "").toLowerCase();
+    const gateLow = rg.toLowerCase();
+    const gateAndId = `${id} ${gateLow} ${rawKind}`;
+
+    if (
+      /(?:^|[^a-z0-9])loc(?:$|[^a-z0-9])|localiz|10lang|l10n|i18n/.test(gateAndId) ||
+      cat.includes("localiz")
+    ) {
+      return "localization";
+    }
+    if (
+      targetType === "decision" ||
+      /^dec[-_]|-dec-|decision/.test(gateAndId) ||
+      cat.includes("decision")
+    ) {
+      return "decision";
+    }
+    if (
+      Boolean(item.video_url) ||
+      cat === "video_audio" ||
+      /^(video|audio)[_-]|-(film|vid|video|audio|trailer|reel)(?:$|[^a-z0-9])|lipsync|showcase/.test(gateAndId) ||
+      /\b(film|video|trailer|reel)\b/.test(gateLow)
+    ) {
+      return "film";
+    }
+    if (
+      cat === "story_art" ||
+      cat === "character" ||
+      cat === "ore_shader" ||
+      /^(story|char|ore|art)[_-]|-(art|char|model|mesh|vfx|prop|shader)(?:$|[^a-z0-9])/.test(gateAndId) ||
+      /\b(art|model|mesh|shader|vfx|illustration|character)\b/.test(gateLow)
+    ) {
+      return "art";
+    }
+    if (
+      rawKind === "build" ||
+      rawKind === "tooling" ||
+      /-(build|rc|demo|steam|pkg)(?:$|[^a-z0-9])|^web-|^portal-/.test(gateAndId) ||
+      /\b(build|release|package|steam)\b/.test(gateLow)
+    ) {
+      return "build";
+    }
+    if (
+      targetType === "devblog" ||
+      cat === "devblog" ||
+      cat.includes("copy") ||
+      assetId.startsWith("copy:") ||
+      assetId.startsWith("blog-") ||
+      /^(copy|devblog)[_-]|-(copy|arc|devblog|blog|diaries?|dialogue)(?:$|[^a-z0-9])/.test(gateAndId) ||
+      /\b(copy|devblog|dialogue|narrative|canon_lock|copywriter)\b/.test(gateLow) ||
+      title.startsWith("copy proposal") ||
+      title.startsWith("devblog")
+    ) {
+      return "copy";
+    }
+    if (item.thumb_url) return "art";
+    return "review";
+  }
+
+  function reviewKindPillClass(kind) {
+    if (kind === "art") return "pill-amber";
+    if (kind === "localization") return "pill-violet";
+    if (kind === "build") return "pill-green";
+    if (kind === "decision") return "pill-amber";
+    if (kind === "copy" || kind === "film") return "pill-blue";
+    return "pill-muted";
+  }
+
   function isCommandSupersededByItem(cmd, item) {
     if (!cmd || !item || cmd.sync_state === "saving") return false;
     const cmdType = String(cmd.type || "");
@@ -433,7 +541,8 @@
       cmdType !== "APPROVE" &&
       cmdType !== "APPROVE_GATE" &&
       cmdType !== "REQUEST_CHANGES" &&
-      cmdType !== "COMMENT"
+      cmdType !== "COMMENT" &&
+      cmdType !== "DEFER"
     ) {
       return false;
     }
@@ -1014,23 +1123,41 @@
       ].filter(Boolean);
       const latestCmd = getLatestCommandFor(
         candidateTargets,
-        new Set(["APPROVE", "APPROVE_GATE", "REQUEST_CHANGES", "COMMENT"])
+        new Set(["APPROVE", "APPROVE_GATE", "REQUEST_CHANGES", "COMMENT", "DEFER"])
       );
       let status = String(it.status || "unreviewed").toLowerCase();
       let note = String(it.note || "");
       let syncState = null;
+      let deferredUntil = "";
+      const todayEt = getEasternTodayDateStr();
+
+      if (it.deferred_until && /^\d{4}-\d{2}-\d{2}$/.test(String(it.deferred_until).trim())) {
+        const rawUntil = String(it.deferred_until).trim();
+        if (rawUntil > todayEt) {
+          status = "deferred";
+          deferredUntil = rawUntil;
+        }
+      }
 
       if (latestCmd && !isCommandSupersededByItem(latestCmd, it)) {
         syncState = latestCmd.sync_state;
         if (latestCmd.type === "APPROVE" || latestCmd.type === "APPROVE_GATE") {
           status = "approved";
+          deferredUntil = "";
           if (latestCmd.payload && latestCmd.payload.note) {
             note = String(latestCmd.payload.note);
           }
         } else if (latestCmd.type === "REQUEST_CHANGES" || latestCmd.type === "COMMENT") {
           status = "needs_edit";
+          deferredUntil = "";
           if (latestCmd.payload && latestCmd.payload.note) {
             note = String(latestCmd.payload.note);
+          }
+        } else if (latestCmd.type === "DEFER") {
+          const untilStr = String((latestCmd.payload && latestCmd.payload.until) || "").trim();
+          if (/^\d{4}-\d{2}-\d{2}$/.test(untilStr) && untilStr > todayEt) {
+            status = "deferred";
+            deferredUntil = untilStr;
           }
         }
       }
@@ -1048,11 +1175,13 @@
         bucket = "story_art";
       }
 
+      const isDeferred = status === "deferred" && Boolean(deferredUntil);
       const isPending =
         status === "unreviewed" ||
         status === "pending_review" ||
         status === "backlog_approved_topics_pending" ||
         status === "needs_review";
+      const kind = deriveReviewItemKind(it);
 
       return {
         ...it,
@@ -1062,6 +1191,7 @@
         title: String(it.title || targetId),
         subtitle: String(it.subtitle || it.summary || ""),
         category: String(it.category || "Review"),
+        kind,
         provenance:
           it.provenance && typeof it.provenance === "object"
             ? String(it.game || it.provenance.source || "Studio")
@@ -1075,6 +1205,8 @@
         pins: Array.isArray(it.pins) ? it.pins : [],
         slug: sanitizeSlug(it.slug || it.devblog_slug || it.draft_api_slug || (targetLow === "devblog" ? targetId : "")),
         status,
+        deferred_until: deferredUntil,
+        isDeferred,
         note,
         sync_state: syncState,
         bucket,
@@ -1701,7 +1833,7 @@
       if (act.type === "review_item") {
         const items = normalizeReviewItems(state.views.review);
         const found = items.find((i) => i.target_id === act.id || i.id === act.id || i.asset_id === act.id || i.work_item_id === act.id);
-        if (found && found.isPending) {
+        if (found && (found.isPending || found.isDeferred)) {
           state.pendingScrollSelector = `[data-review-card="${CSS.escape(found.target_id)}"]`;
           if (act.inspect) inspectReviewItemById(found.id);
         } else if (found && !found.isPending) {
@@ -1813,7 +1945,10 @@
       const decId = params.get("decision");
       const inspectId = params.get("inspect");
       const itemId = params.get("item") || params.get("id") || inspectId;
+      const g = params.get("game");
       state.reviewFilter = "needs_review";
+      if (g) state.reviewGameFilter = normalizeGameId(g, "all");
+      else if (decId || itemId) state.reviewGameFilter = "all";
       if (decId) {
         state.pendingScrollSelector = `[data-decision-card="${CSS.escape(decId)}"]`;
       } else if (itemId) {
@@ -2238,11 +2373,16 @@
   function inferReviewGameIds(rawGame, rawId) {
     const s = `${String(rawGame || "")} ${String(rawId || "")}`.toLowerCase();
     const matched = new Set();
-    if (/\btc-2d\b|\bt1\b|game\s*1\b|games\s*1\b/.test(s)) matched.add("tc-2d");
-    if (/\btc-3d\b|\bt2\b|game\s*2\b|games\s*2\b|&\s*2\b|3-?deeper/.test(s)) matched.add("tc-3d");
-    if (/\btc-sc\b|\bt3\b|game\s*3\b|games\s*3\b|&\s*3\b|supply\s*camp/.test(s)) matched.add("tc-sc");
-    if (/\btc-g4\b|\bt4\b|game\s*4\b|games\s*4\b|&\s*4\b|all\s*grown\s*up/.test(s)) matched.add("tc-g4");
+    if (/(?:^|[^a-z0-9])(tc-2d|t1)(?:$|[^a-z0-9])|game\s*1\b|games\s*1\b/.test(s)) matched.add("tc-2d");
+    if (/(?:^|[^a-z0-9])(tc-3d|t2)(?:$|[^a-z0-9])|game\s*2\b|games\s*2\b|&\s*2\b|3-?deeper/.test(s)) matched.add("tc-3d");
+    if (/(?:^|[^a-z0-9])(tc-sc|t3)(?:$|[^a-z0-9])|game\s*3\b|games\s*3\b|&\s*3\b|supply\s*camp/.test(s)) matched.add("tc-sc");
+    if (/(?:^|[^a-z0-9])(tc-g4|t4)(?:$|[^a-z0-9])|game\s*4\b|games\s*4\b|&\s*4\b|all\s*grown\s*up/.test(s)) matched.add("tc-g4");
     return matched;
+  }
+
+  function matchesReviewGameFilter(rawGame, rawId, gameFilter) {
+    if (!gameFilter || gameFilter === "all") return true;
+    return inferReviewGameIds(rawGame, rawId).has(gameFilter);
   }
 
   function isOnlyPausedGames(rawGame, rawId, pausedSet) {
@@ -3901,6 +4041,14 @@
     `;
   }
 
+  const REVIEW_GAME_FILTERS = [
+    { id: "all", label: "All" },
+    { id: "tc-2d", label: "T1" },
+    { id: "tc-3d", label: "T2" },
+    { id: "tc-sc", label: "T3" },
+    { id: "tc-g4", label: "T4" },
+  ];
+
   function renderReview() {
     const panel = $("#tab-review");
     if (!panel) return;
@@ -3918,12 +4066,19 @@
       allItems.filter((i) => i.isPending && isOnlyPausedGames(i.game, i.id, pausedSet)).length +
       allDecisions.filter((d) => d.isOpen && isOnlyPausedGames(d.game, d.id, pausedSet)).length;
     const hidePaused = pausedSet.size > 0 && state.hidePausedReviews;
-    const items = hidePaused ? allItems.filter((i) => !isOnlyPausedGames(i.game, i.id, pausedSet)) : allItems;
-    const decisions = hidePaused ? allDecisions.filter((d) => !isOnlyPausedGames(d.game, d.id, pausedSet)) : allDecisions;
+    const activeItems = hidePaused ? allItems.filter((i) => !isOnlyPausedGames(i.game, i.id, pausedSet)) : allItems;
+    const activeDecisions = hidePaused ? allDecisions.filter((d) => !isOnlyPausedGames(d.game, d.id, pausedSet)) : allDecisions;
+    const gameFilter = state.reviewGameFilter || "all";
+    const items = activeItems.filter((i) => matchesReviewGameFilter(i.game, i.id, gameFilter));
+    const decisions = activeDecisions.filter((d) => matchesReviewGameFilter(d.game, d.id, gameFilter));
     const openDecs = decisions.filter((d) => d.isOpen);
-    const pendingItems = items.filter((i) => i.isPending);
-    const pendingCount = pendingItems.length + openDecs.length;
+    const visibleItems = items.filter((i) => i.isPending || i.isDeferred);
+    const pendingCount = items.filter((i) => i.isPending).length + openDecs.length;
+    const totalPendingAcrossGames =
+      activeItems.filter((i) => i.isPending || i.isDeferred).length +
+      activeDecisions.filter((d) => d.isOpen).length;
     const reworkQueue = Array.isArray(view.rework_queue) ? view.rework_queue : [];
+    const activeGameLabel = (REVIEW_GAME_FILTERS.find((gf) => gf.id === gameFilter) || {}).label || gameFilter;
 
     panel.innerHTML = `
       <div class="section-head" style="margin-bottom:10px;">
@@ -3936,6 +4091,14 @@
             <span>${hidePaused ? `⏸ Hiding paused (${pausedPendingCount})` : `Show active only (${pausedPendingCount} paused)`}</span>
           </button>
         ` : ""}
+      </div>
+
+      <div class="filter-strip" role="tablist" aria-label="Review Game Filters" style="margin-bottom:12px;">
+        ${REVIEW_GAME_FILTERS.map((gf) => `
+          <button type="button" class="filter-pill ${gameFilter === gf.id ? "active" : ""}" data-review-game-filter="${esc(gf.id)}">
+            <span>${esc(gf.label)}</span>
+          </button>
+        `).join("")}
       </div>
 
       ${
@@ -3967,15 +4130,17 @@
       }
 
       ${
-        pendingItems.length
+        visibleItems.length
           ? `
-          ${openDecs.length ? `<div class="section-head"><h2>Visual, Video &amp; Copy Review (${pendingItems.length})</h2></div>` : ""}
+          ${openDecs.length ? `<div class="section-head"><h2>Visual, Video &amp; Copy Review (${visibleItems.length})</h2></div>` : ""}
           <div class="review-grid">
-            ${pendingItems.map((item) => renderReviewCardHtml(item)).join("")}
+            ${visibleItems.map((item) => renderReviewCardHtml(item)).join("")}
           </div>
         `
           : openDecs.length
           ? ""
+          : gameFilter !== "all" && totalPendingAcrossGames > 0
+          ? `<div class="card"><div style="font-weight:700;">No ${esc(activeGameLabel)} Reviews Waiting</div><div class="small muted">Nothing is waiting for ${esc(activeGameLabel)} right now. <button type="button" class="btn btn-sm btn-ghost" data-review-game-filter="all" style="margin-left:6px;">Show All</button></div></div>`
           : `<div class="card"><div style="font-weight:700;">Inbox Zero</div><div class="small muted">Nothing is waiting on your review right now.${
               reworkQueue.length ? ` ${reworkQueue.length} returned item${reworkQueue.length === 1 ? " is" : "s are"} actively rebuilding in AI Studio.` : ""
             }</div></div>`
@@ -4056,19 +4221,58 @@
     return Array.from(byId.values()).sort((a, b) => toMs(a.ts) - toMs(b.ts));
   }
 
+  function renderReviewInlineMarkdown(raw) {
+    let s = String(raw ?? "");
+    const closeTrailing = (text, openToken, closeToken) => {
+      const idx = text.lastIndexOf(openToken);
+      if (idx < 0) return text;
+      const before = text.slice(0, idx);
+      const after = text.slice(idx + openToken.length);
+      if (!after.trim()) return before;
+      if (after.endsWith("…")) return `${before}${openToken}${after.slice(0, -1)}${closeToken}…`;
+      if (after.endsWith("...")) return `${before}${openToken}${after.slice(0, -3)}${closeToken}...`;
+      return `${before}${after}`;
+    };
+    const tickCount = (s.match(/`/g) || []).length;
+    if (tickCount % 2 === 1) s = closeTrailing(s, "`", "`");
+    const boldMatches = s.match(/\*\*/g) || [];
+    if (boldMatches.length % 2 === 1) s = closeTrailing(s, "**", "**");
+    const singleStarText = s.replace(/\*\*/g, "__");
+    const starCount = (singleStarText.match(/\*/g) || []).length;
+    if (starCount % 2 === 1) {
+      const idx = singleStarText.lastIndexOf("*");
+      if (idx >= 0) {
+        const before = s.slice(0, idx);
+        const after = s.slice(idx + 1);
+        if (!after.trim()) s = before;
+        else if (after.endsWith("…")) s = `${before}*${after.slice(0, -1)}*…`;
+        else if (after.endsWith("...")) s = `${before}*${after.slice(0, -3)}*...`;
+        else s = `${before}${after}`;
+      }
+    }
+    return renderInlineMarkdown(s);
+  }
+
   function renderReviewCardHtml(item) {
     const isApproved = item.status === "approved" || item.status === "locked_canon";
     const isNeedsEdit = item.status === "needs_edit" || item.status === "flag_violation";
-    const cardCls = isApproved ? "is-approved" : isNeedsEdit ? "is-needs-edit" : "";
+    const isDeferred = item.status === "deferred" && Boolean(item.deferred_until);
+    const cardCls = isApproved
+      ? "is-approved"
+      : isNeedsEdit
+      ? "is-needs-edit"
+      : isDeferred
+      ? "is-deferred"
+      : "";
     const statusPill = isApproved
       ? `<span class="pill pill-green">Approved</span>`
       : isNeedsEdit
       ? `<span class="pill pill-red">Changes Requested</span>`
+      : isDeferred
+      ? `<span class="pill pill-blue">Deferred until ${esc(item.deferred_until)}</span>`
       : `<span class="pill pill-amber">Needs Review</span>`;
-    const spoilerPill =
-      item.spoiler_class === "Internal" || item.is_spoiler
-        ? `<span class="pill pill-red">Internal</span>`
-        : `<span class="pill pill-blue">${esc(item.spoiler_class || "Window A")}</span>`;
+    const itemKind = item.kind || deriveReviewItemKind(item);
+    const kindPill = `<span class="pill ${reviewKindPillClass(itemKind)}">${esc(itemKind)}</span>`;
     const itemPins = getPinsForAsset({
       targetId: item.target_id,
       pinTargetId: item.asset_id,
@@ -4079,6 +4283,9 @@
     });
 
     const isFeedbackOpen = state.openFeedbackIds.has(item.target_id);
+    const isDeferOpen = state.openDeferIds.has(item.target_id);
+    const deferDays = state.deferSelectedDays.get(item.target_id) || 3;
+    const deferUntilPreview = computeDeferUntilDate(deferDays);
     const draftText = getDraft(item.target_id);
 
     const mediaHtml = item.video_url
@@ -4089,13 +4296,7 @@
       ? `<div class="review-thumb-wrap">
            <img class="review-thumb" src="${esc(item.thumb_url)}" alt="${esc(item.title)}" loading="lazy" data-inspect-review="${esc(item.id)}" />
          </div>`
-      : `<div class="review-thumb-wrap">
-           <div class="review-thumb-fallback" data-inspect-review="${esc(item.id)}">
-             <span class="pill pill-amber">${esc(item.category)}</span>
-             <strong style="color:var(--text);font-size:15px;">${esc(item.title)}</strong>
-             <span class="small muted">Tap Inspect to open full view</span>
-           </div>
-         </div>`;
+      : "";
 
     const attachments = Array.isArray(item.attachments) ? item.attachments : [];
     const attachmentsHtml =
@@ -4129,7 +4330,7 @@
         ${attachmentsHtml}
         <div class="review-body">
           <div class="pill-row">
-            ${spoilerPill}
+            ${kindPill}
             <span class="pill pill-muted">${esc(item.provenance)}</span>
             ${statusPill}
             ${item.review_round > 1 ? `<span class="pill pill-blue mono">Round ${esc(item.review_round)}</span>` : ""}
@@ -4138,11 +4339,11 @@
             ${renderSyncStatusBadge(item.sync_state)}
           </div>
           <div>
-            <h3 class="card-title">${esc(item.title)}</h3>
-            ${item.subtitle ? `<div class="small muted">${esc(item.subtitle)}</div>` : ""}
+            <h3 class="card-title">${renderReviewInlineMarkdown(item.title)}</h3>
+            ${item.subtitle ? `<div class="small muted">${renderReviewInlineMarkdown(item.subtitle)}</div>` : ""}
             ${
               contextSnippet
-                ? `<div class="small" style="margin-top:6px;padding:6px 8px;border-radius:6px;background:rgba(255,255,255,0.04);border-left:2px solid var(--amber);color:var(--text-muted);"><strong>Scene / Copy Context:</strong> ${esc(contextSnippet)}</div>`
+                ? `<div class="small" style="margin-top:6px;padding:6px 8px;border-radius:6px;background:rgba(255,255,255,0.04);border-left:2px solid var(--amber);color:var(--text-muted);"><strong>Scene / Copy Context:</strong> ${renderReviewInlineMarkdown(contextSnippet)}</div>`
                 : ""
             }
             ${item.note ? `<div class="small" style="color:var(--amber-bright);margin-top:4px;">Note: ${esc(item.note)}</div>` : ""}
@@ -4152,11 +4353,27 @@
               ? `<div class="btn-row" style="margin-bottom:4px;"><button type="button" class="btn btn-sm btn-ghost" style="width:100%;" data-read-review-proposal="${esc(item.id)}">📄 Read Full Copy / Proposal</button></div>`
               : ""
           }
-          <div class="btn-row-3">
+          <div class="btn-row-4">
             <button type="button" class="btn btn-sm" data-inspect-review="${esc(item.id)}">${item.video_url ? "📌 Inspect" : item.target_type === "devblog" ? "📖 Read" : "Inspect"}</button>
             <button type="button" class="btn btn-sm btn-green" data-approve-review="${esc(item.target_id)}" data-version-hash="${esc(item.version_hash || "v1")}">Approve</button>
             <button type="button" class="btn btn-sm ${isFeedbackOpen ? "btn-amber" : ""}" data-toggle-feedback="${esc(item.target_id)}">Feedback</button>
+            <button type="button" class="btn btn-sm ${isDeferOpen ? "btn-amber" : ""}" data-toggle-defer="${esc(item.target_id)}">Defer</button>
           </div>
+          ${
+            isDeferOpen
+              ? `
+              <div class="feedback-drawer defer-drawer" data-defer-drawer="${esc(item.target_id)}">
+                <div class="small muted">Defer until when?</div>
+                <div class="btn-row-3">
+                  <button type="button" class="btn btn-sm ${deferDays === 1 ? "btn-amber" : ""}" data-defer-choice="${esc(item.target_id)}" data-defer-days="1">Tomorrow</button>
+                  <button type="button" class="btn btn-sm ${deferDays === 3 ? "btn-amber" : ""}" data-defer-choice="${esc(item.target_id)}" data-defer-days="3">3 days</button>
+                  <button type="button" class="btn btn-sm ${deferDays === 7 ? "btn-amber" : ""}" data-defer-choice="${esc(item.target_id)}" data-defer-days="7">1 week</button>
+                </div>
+                <button type="button" class="btn btn-sm btn-amber" data-confirm-defer="${esc(item.target_id)}" data-version-hash="${esc(item.version_hash || "v1")}" data-defer-until="${esc(deferUntilPreview)}">Defer until ${esc(deferUntilPreview)}</button>
+              </div>
+            `
+              : ""
+          }
           ${
             isFeedbackOpen
               ? `
@@ -6504,20 +6721,22 @@
     `;
   }
 
+  function renderInlineMarkdown(s) {
+    let safe = esc(s);
+    safe = safe.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    safe = safe.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+    safe = safe.replace(/`([^`]+)`/g, "<code>$1</code>");
+    safe = safe.replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    return safe;
+  }
+
   function renderMarkdownSafe(md) {
     const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
     const out = [];
     let inList = false;
     let tableRows = [];
 
-    const inlineFormat = (s) => {
-      let safe = esc(s);
-      safe = safe.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-      safe = safe.replace(/\*([^*]+)\*/g, "<em>$1</em>");
-      safe = safe.replace(/`([^`]+)`/g, "<code>$1</code>");
-      safe = safe.replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-      return safe;
-    };
+    const inlineFormat = renderInlineMarkdown;
 
     const closeList = () => {
       if (inList) {
@@ -7365,6 +7584,13 @@
         return;
       }
 
+      const revGameBtn = ev.target.closest("[data-review-game-filter]");
+      if (revGameBtn) {
+        state.reviewGameFilter = revGameBtn.dataset.reviewGameFilter || "all";
+        renderReview();
+        return;
+      }
+
       // Review card actions
       const inspectAtt = ev.target.closest("[data-inspect-attachment]");
       if (inspectAtt && state.views.review) {
@@ -7455,8 +7681,50 @@
       if (toggleFb) {
         const tid = toggleFb.dataset.toggleFeedback;
         if (state.openFeedbackIds.has(tid)) state.openFeedbackIds.delete(tid);
-        else state.openFeedbackIds.add(tid);
+        else {
+          state.openFeedbackIds.add(tid);
+          state.openDeferIds.delete(tid);
+        }
         renderReview();
+        return;
+      }
+
+      const toggleDefer = ev.target.closest("[data-toggle-defer]");
+      if (toggleDefer) {
+        const tid = toggleDefer.dataset.toggleDefer;
+        if (state.openDeferIds.has(tid)) state.openDeferIds.delete(tid);
+        else {
+          state.openDeferIds.add(tid);
+          state.openFeedbackIds.delete(tid);
+          if (!state.deferSelectedDays.has(tid)) state.deferSelectedDays.set(tid, 3);
+        }
+        renderReview();
+        return;
+      }
+
+      const deferChoiceBtn = ev.target.closest("[data-defer-choice]");
+      if (deferChoiceBtn) {
+        const tid = deferChoiceBtn.dataset.deferChoice;
+        const days = Number(deferChoiceBtn.dataset.deferDays || 3);
+        state.deferSelectedDays.set(tid, [1, 3, 7].includes(days) ? days : 3);
+        renderReview();
+        return;
+      }
+
+      const confirmDeferBtn = ev.target.closest("[data-confirm-defer]");
+      if (confirmDeferBtn) {
+        const tid = confirmDeferBtn.dataset.confirmDefer;
+        const vHash = confirmDeferBtn.dataset.versionHash || "v1";
+        const days = state.deferSelectedDays.get(tid) || 3;
+        const until = confirmDeferBtn.dataset.deferUntil || computeDeferUntilDate(days);
+        state.openDeferIds.delete(tid);
+        state.deferSelectedDays.delete(tid);
+        submitCommand({
+          type: "DEFER",
+          target_id: tid,
+          target_version: vHash,
+          payload: { until },
+        });
         return;
       }
 
