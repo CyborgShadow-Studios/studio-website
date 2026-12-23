@@ -3490,3 +3490,19 @@ button {
 .road-you .road-num { background: rgba(229, 169, 60, 0.18); border-color: rgba(229, 169, 60, 0.6); color: var(--amber-bright, #e5a93c); }
 .road-body { min-width: 0; flex: 1; }
 @media (max-width: 768px) { .road-card .road-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* Upcoming posts */
+.upcoming-post > summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; min-height: 44px; }
+.upcoming-when { flex: 1 1 auto; }
+.upcoming-first { flex: 1 1 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upcoming-post[open] .upcoming-first { display: none; }
+.upcoming-pic { display: block; width: 100%; max-width: 480px; height: auto; border-radius: 8px; margin: 8px 0; }
+.upcoming-nopic { border: 1px dashed var(--border, #2a3042); border-radius: 8px; padding: 14px; margin: 8px 0; max-width: 480px; }
+.upcoming-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 1.5; max-width: 60ch; margin: 8px 0; }
+.upcoming-waits { margin: 8px 0; color: var(--amber-bright, #e5a93c); }
+.upcoming-post .btn-row .btn { min-height: 44px; }
+.upcoming-ask textarea { width: 100%; margin: 8px 0; }
+
+/* Dates to remember */
+.date-near { border-left: 3px solid var(--amber-bright, #e5a93c); }
+.date-do { margin: 4px 0; color: var(--amber-bright, #e5a93c); font-weight: 600; }
