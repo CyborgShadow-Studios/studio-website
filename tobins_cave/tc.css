@@ -18,6 +18,7 @@ a{color:var(--gold2)}
 img,video{display:block;max-width:100%;height:auto}
 h1,h2,h3{margin:0;font-weight:400}
 h2{font:400 clamp(30px,5vw,46px)/1.1 Rye,serif;color:var(--gold);text-shadow:0 3px 0 #4a2a0e,0 0 24px rgba(255,170,60,.25);margin-bottom:.4em}
+h2.next{margin-top:.9em}
 h3{font:400 26px/1.15 "Lilita One",sans-serif;color:var(--gold2);letter-spacing:.01em}
 p{margin:.55em 0}
 .wrap{max-width:1120px;margin:0 auto;padding:0 20px}
