@@ -4629,7 +4629,22 @@
     </details>`;
   }
 
-  function renderJourneyHtml(j, queue) {
+  function renderUpcomingDevblogsHtml(articles, today) {
+    const rows = (articles || []).filter((a) => a.publish_on && a.publish_on >= today && String(a.status || "").toLowerCase() === "approved")
+      .sort((a, b) => (a.publish_on < b.publish_on ? -1 : 1));
+    if (!rows.length) return "";
+    return `<h3 class="card-title" style="margin-top:12px;">Upcoming devblogs</h3><div class="list-stack">${rows.map((a) => {
+      const slug = sanitizeSlug(a.slug || a.id);
+      const day = new Date(`${a.publish_on}T17:00:00Z`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "America/New_York" });
+      const at = String(a.scheduled_for || "").match(/ (\d{1,2}):(\d{2}) ET$/);
+      const time = at ? ` · ${Number(at[1]) % 12 || 12}:${at[2]} ${Number(at[1]) > 11 ? "PM" : "AM"} ET` : "";
+      return `<div class="list-item"><div><strong>${esc(day)}${esc(time)}</strong> · ${esc(a.title)}</div>
+        <div class="small muted">${esc((a.platforms || []).join(", "))}${a.notes ? ` · ${esc(a.notes)}` : ""}</div>
+        <button type="button" class="btn btn-sm btn-ghost" data-open-devblog="${esc(slug)}" data-devblog-id="${esc(String(a.review_id || a.id || slug))}">Read it</button></div>`;
+    }).join("")}</div>`;
+  }
+
+  function renderJourneyHtml(j, queue, articles) {
     if (!j || j.error) return j && j.error ? `<div class="card"><div class="small muted">${esc(j.error)}</div></div>` : "";
     const chipClass = { live: "pill-green", scheduled: "pill-blue" };
     const chipText = { live: "Live", scheduled: "Scheduled", held: "Held", needs_approval: "Waiting", changes: "Being changed", no_record: "No record", skipped: "Skipped" };
@@ -4657,6 +4672,7 @@
         <span class="pill pill-muted">${esc(j.ideas_in_inbox || 0)} ideas waiting</span></div>
       <div class="small muted" style="margin:6px 0;">Posts go out by themselves once their checks pass: demo link, wording rules, picture, and facts. Hold one or ask for a change any time before it posts, and it stays off every account. Games posting now: ${games}. ${esc(j.missed_days_note || "")}</div>
       <div class="list-stack">${upcoming.map((r) => renderUpcomingPostHtml(r, byId.get(String(r.id)) || { id: r.id, title: r.title }, today, state.openSocialPosts.has(String(r.id)))).join("") || '<div class="small muted">Nothing scheduled.</div>'}</div>
+      ${renderUpcomingDevblogsHtml(articles, today)}
       ${earlier.length ? `<details style="margin-top:8px;" ${state.showEarlierPosts ? "open" : ""}><summary class="small">Earlier days (${earlier.length})</summary><div class="list-stack">${earlier.slice().reverse().map(pastRow).join("")}</div></details>` : ""}
       <div class="small muted" style="margin-top:6px;">Read from ${esc((j.sources || []).join(" and "))} · ${esc(roadAgeText(j.generated_at))}.</div>
     </section>`;
@@ -4713,7 +4729,7 @@
       [];
 
     panel.innerHTML = `
-      ${renderJourneyHtml(view.journey, queue)}
+      ${renderJourneyHtml(view.journey, queue, articles)}
       <div class="section-head">
         <h2>Unreplied Comments (${unreplied.length})</h2>
         <span class="pill ${unreplied.length ? "pill-amber" : "pill-green"}">${unreplied.length ? "Action Needed" : "All Caught Up"}</span>
