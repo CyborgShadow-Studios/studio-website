@@ -2954,6 +2954,83 @@
     }
   }
 
+  function roadAgeText(iso) {
+    const t = Date.parse(iso || "");
+    if (!t) return "never read";
+    const h = Math.max(0, (Date.now() - t) / 3600000);
+    if (h < 1) return `${Math.max(1, Math.round(h * 60))}m ago`;
+    if (h < 48) return `${Math.round(h)}h ago`;
+    return `${Math.round(h / 24)}d ago`;
+  }
+
+  function renderRoadToLaunchHtml(road) {
+    if (!road || !Array.isArray(road.steps)) return "";
+    const sum = road.summary || { you: 0, ai: 0, external: 0 };
+    const steps = road.steps;
+    const stale = (road.sources || []).filter((x) => x.stale);
+    const headline = sum.you
+      ? `${sum.you} ${sum.you === 1 ? "thing needs" : "things need"} you. The studio has the other ${sum.ai + sum.external}.`
+      : `Nothing needs you right now. The studio has all ${sum.ai + sum.external} steps.`;
+    const ownerChip = (o) =>
+      o === "you" ? '<span class="pill pill-amber">You</span>'
+      : o === "external" ? '<span class="pill pill-muted">Outside</span>'
+      : '<span class="pill pill-blue">Studio</span>';
+    const stateChip = (st) => {
+      const map = { running: ["Running", "pill-green"], ready: ["Ready", "pill-muted"], waiting: ["Waiting", "pill-muted"], blocked: ["Blocked", "pill-red"], hold: ["On hold", "pill-muted"] };
+      const m = map[st];
+      return m ? `<span class="pill ${m[1]}">${m[0]}</span>` : "";
+    };
+    const rows = steps.map((s) => {
+      const act = s.owner === "you" && s.action && s.action.target
+        ? `<button type="button" class="btn btn-sm btn-primary" data-action-target="${esc(s.action.target)}">${esc(s.action.label || "Open")}</button>`
+        : "";
+      const waits = (s.waits_on || []).length ? `<span class="pill pill-muted">Waits on ${s.waits_on.join(", ")}</span>` : "";
+      return `
+        <div class="list-item road-step${s.owner === "you" ? " road-you" : ""}">
+          <div class="road-num">${s.n}</div>
+          <div class="road-body">
+            <div class="list-item-row"><strong>${esc(s.title)}</strong></div>
+            <div class="pill-row" style="margin:4px 0;">${ownerChip(s.owner)}${stateChip(s.state)}${waits}<span class="pill pill-muted mono">${esc(s.id)}</span></div>
+            <div class="small muted">${esc(s.reason || "")}</div>
+            ${act ? `<div style="margin-top:6px;">${act}</div>` : ""}
+          </div>
+        </div>`;
+    }).join("");
+    const ms = (road.milestones || []).map((m) => {
+      const d = Date.parse(String(m.date || "").length === 10 ? `${m.date}T17:00:00Z` : (m.date || ""));
+      const when = d ? new Date(d).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "America/New_York" }) : "";
+      return `<div class="small"><span class="pill ${m.state === "met" ? "pill-green" : "pill-muted"}">${m.state === "met" ? "Met" : "Open"}</span> ${esc(when)} · ${esc(m.label)}</div>`;
+    }).join("");
+    const later = (road.future_decisions || []).map((f) => `<div class="small" style="margin-top:4px;"><strong>${esc(f.title)}</strong>${f.note ? `<div class="muted">${esc(f.note)}</div>` : ""}</div>`).join("");
+    const after = (road.post_launch || []).map((f) => `<div class="small" style="margin-top:4px;"><strong>${esc(f.title)}</strong>${f.note ? `<div class="muted">${esc(f.note)}</div>` : ""}</div>`).join("");
+    const truth = (road.truth || []).map((t) => `
+      <div class="list-item-row"><span class="muted small">${esc(t.label)}</span><strong>${esc(t.value)}</strong></div>
+      <div class="small muted" style="margin:-2px 0 6px;">${esc(t.source)} · ${esc(roadAgeText(t.as_of))}</div>`).join("");
+    const src = (road.sources || []).map((x) => `<span class="pill ${x.stale ? "pill-red" : "pill-muted"}">${esc(x.name)} · ${esc(roadAgeText(x.as_of))}${x.stale ? " · stale" : ""}</span>`).join(" ");
+    const days = road.days_remaining != null ? `${road.days_remaining} days${road.business_days_remaining != null ? ` · ${road.business_days_remaining} business days` : ""}` : "";
+    return `
+      <section class="card card-lantern road-card" aria-label="Road to launch">
+        <div class="list-item-row">
+          <div>
+            <h2 class="card-title">Road to launch</h2>
+            <div class="small muted">${esc(days)}${road.hidden_lower_priority ? ` · ${road.hidden_lower_priority} lower-priority items not shown` : ""}</div>
+          </div>
+        </div>
+        <div style="margin:8px 0;"><strong>${esc(headline)}</strong></div>
+        ${stale.length ? `<div class="small" style="color:#ff9c9c;margin-bottom:6px;">Stale: ${esc(stale.map((x) => x.name).join(", "))}. These steps may be out of date.</div>` : ""}
+        <div class="road-grid">
+          <div>${rows || '<div class="small muted">No open steps.</div>'}</div>
+          <div>
+            <div class="list-item"><strong class="small">What is true today</strong>${truth || '<div class="small muted">No build data.</div>'}</div>
+            <div class="list-item"><strong class="small">Dates</strong>${ms}</div>
+            ${later ? `<div class="list-item"><strong class="small">Later decisions</strong><div class="small muted">Nothing needed from you now.</div>${later}</div>` : ""}
+            ${after ? `<details class="list-item"><summary class="small"><strong>After 1.0 (${(road.post_launch || []).length})</strong></summary>${after}</details>` : ""}
+            <div class="list-item"><strong class="small">Read from</strong><div class="pill-row" style="margin-top:4px;">${src}</div></div>
+          </div>
+        </div>
+      </section>`;
+  }
+
   function renderPulseStudioHtml(view) {
     const northStar = view.launch_north_star || {};
     const studio = view.studio || {};
@@ -3041,6 +3118,8 @@
           </form>
         ` : ""}
       </div>
+
+      ${renderRoadToLaunchHtml((view.road_to_launch || {})[view.active_ship_focus || "t1"])}
 
       ${renderLivePipelineCardHtml(view.live_pipeline, "studio")}
 
@@ -3680,6 +3759,7 @@
     }
 
     return heroCardHtml + `
+      ${renderRoadToLaunchHtml((view.road_to_launch || {})[g.key])}
       ${renderLivePipelineCardHtml(g.live_pipeline, g.key)}
 
       <div class="card">
@@ -4477,6 +4557,38 @@
 
   /* ---- Tab 4: Socials ---- */
 
+  function renderJourneyHtml(j) {
+    if (!j || j.error) return j && j.error ? `<div class="card"><div class="small muted">${esc(j.error)}</div></div>` : "";
+    const chipClass = { live: "pill-green", scheduled: "pill-blue", held: "pill-muted", needs_approval: "pill-amber", no_record: "pill-muted", skipped: "pill-muted" };
+    const chipText = { live: "Live", scheduled: "Scheduled", held: "Held", needs_approval: "Needs approval", no_record: "No record", skipped: "Skipped" };
+    const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+    const dayRow = (r) => {
+      const d = new Date(`${r.date}T17:00:00Z`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "America/New_York" });
+      const chips = (r.platforms || []).map((p) => `<span class="pill ${chipClass[p.state] || "pill-muted"}" title="${esc(p.poster)} posts this">${esc(p.platform)} · ${esc(chipText[p.state] || p.state)}</span>`).join("");
+      return `<div class="list-item" ${r.date === today ? 'style="border-left:3px solid var(--amber-bright);"' : ""}>
+        <div class="small"><strong>${esc(d)}</strong>${r.date === today ? " · today" : ""} · Day ${esc(r.day)} · ${esc(r.title || "")}</div>
+        <div class="pill-row" style="margin-top:4px;">${chips}</div></div>`;
+    };
+    const upcoming = (j.plan || []).filter((r) => r.date >= today);
+    const earlier = (j.plan || []).filter((r) => r.date < today);
+    const rw = j.runway || {};
+    const rwClass = rw.state === "ok" ? "pill-green" : rw.state === "low" ? "pill-amber" : "pill-red";
+    const rwText = rw.state === "ok" ? "Plan is healthy" : rw.state === "low" ? "Running low: drafts are being prepared" : "Almost out: needs attention";
+    const games = (j.eligible_games || []).map((g) => `${esc(g.title)} (${esc(String(g.stage).replace(/_/g, " "))})`).join(", ") || "none yet";
+    const waiting = (j.approval && j.approval.waiting) || [];
+    const skip = (j.approval && j.approval.skip_approval_kinds) || [];
+    return `<section class="card card-lantern journey-card" aria-label="Posting journey">
+      <h2 class="card-title">Posting journey</h2>
+      <div class="pill-row"><span class="pill ${rwClass}" style="white-space:normal;">${esc(rw.days || 0)} days of approved posts · ${rwText}</span>
+        <span class="pill pill-muted">${esc(j.ideas_in_inbox || 0)} ideas waiting</span>
+        <span class="pill ${waiting.length ? "pill-amber" : "pill-muted"}">${waiting.length} posts need your approval</span></div>
+      <div class="small muted" style="margin:6px 0;">Games posting now: ${games}. New posts need your approval${skip.length ? ` except: ${esc(skip.join(", "))}` : ""}. ${esc(j.missed_days_note || "")}</div>
+      <div class="list-stack">${upcoming.map(dayRow).join("") || '<div class="small muted">Nothing scheduled.</div>'}</div>
+      ${earlier.length ? `<details style="margin-top:8px;"><summary class="small">Earlier days (${earlier.length})</summary><div class="list-stack">${earlier.slice().reverse().map(dayRow).join("")}</div></details>` : ""}
+      <div class="small muted" style="margin-top:6px;">Read from ${esc((j.sources || []).join(" and "))} · ${esc(roadAgeText(j.generated_at))}. Bluesky and Threads post at 11 AM ET from the portal; X and Instagram post at noon.</div>
+    </section>`;
+  }
+
   function renderSocials() {
     const panel = $("#tab-socials");
     if (!panel) return;
@@ -4522,6 +4634,7 @@
       [];
 
     panel.innerHTML = `
+      ${renderJourneyHtml(view.journey)}
       <div class="section-head">
         <h2>Unreplied Comments (${unreplied.length})</h2>
         <span class="pill ${unreplied.length ? "pill-amber" : "pill-green"}">${unreplied.length ? "Action Needed" : "All Caught Up"}</span>
