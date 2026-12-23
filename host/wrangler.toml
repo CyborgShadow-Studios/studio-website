@@ -1,0 +1,23 @@
+# Serves cyborgshadow.com from Cloudflare. The admin page is a separate Worker with its own, longer route, which always wins.
+name = "cyborgshadow-site"
+main = "worker.js"
+compatibility_date = "2026-10-01"
+workers_dev = true
+preview_urls = false
+
+# /admin has its own, longer route, so the admin page is not affected.
+[[routes]]
+pattern = "cyborgshadow.com/*"
+zone_name = "cyborgshadow.com"
+
+[[routes]]
+pattern = "www.cyborgshadow.com/*"
+zone_name = "cyborgshadow.com"
+
+[assets]
+directory = "../"
+binding = "ASSETS"
+html_handling = "none"
+not_found_handling = "404-page"
+# Pictures and fonts skip the script: those requests are free and unlimited.
+run_worker_first = ["/*", "!/fonts/*", "!/tobins_cave/fonts/*", "!/*.webp", "!/*.png", "!/*.jpg", "!/*.svg"]
