@@ -43,6 +43,7 @@ const COMMAND_TYPES = new Set([
   "SUBMIT_SPEC",
   "CREATE_WORK_ITEM",
   "pin_comment",
+  "DEFER",
 ]);
 const COMMANDS_LOCAL_MESSAGE =
   "Saved on device. Grant Contents: Read & Write on DATA_TOKEN to sync directly to GitHub.";
@@ -1177,6 +1178,24 @@ async function handlePostCommand(env, request, url, session) {
       return secure(
         Response.json(
           { ok: false, error: "set_game_paused requires payload { game: t1..tN|tc-*, paused: boolean }" },
+          { status: 400 }
+        )
+      );
+    }
+  }
+  if (type === "DEFER") {
+    const p = body.payload;
+    const rawUntil = p && typeof p === "object" && !Array.isArray(p) && typeof p.until === "string" ? p.until : "";
+    let validUntil = /^\d{4}-\d{2}-\d{2}$/.test(rawUntil);
+    if (validUntil) {
+      const [y, m, d] = rawUntil.split("-").map(Number);
+      const dt = new Date(Date.UTC(y, m - 1, d));
+      validUntil = dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+    }
+    if (!validUntil) {
+      return secure(
+        Response.json(
+          { ok: false, error: "DEFER requires payload { until: YYYY-MM-DD }" },
           { status: 400 }
         )
       );
