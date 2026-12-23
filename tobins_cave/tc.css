@@ -150,3 +150,7 @@ footer a{color:var(--text);font-weight:800}
 .featlist li::marker{color:var(--gold)}
 .feat h3{min-height:3.45em;display:flex;align-items:center;justify-content:center}
 @media (max-width:900px){.feat h3{min-height:0}}
+
+/* The trailer picture has words in the middle, so the play button sits in the open space above them. */
+#trailer .yt-play{left:67.6%;top:36%}
+@media (max-width:560px){#trailer .yt-play{transform:scale(.5)}#trailer .yt:hover .yt-play,#trailer .yt:focus-visible .yt-play{transform:scale(.55)}}
