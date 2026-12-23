@@ -1,6 +1,6 @@
 # cyborgshadow.com
 
-Brandon's (CyborgShadow's) little home on the web: the games, a live mini Shidoku puzzle, an about section, and the privacy policy and terms the app stores link to.
+CyborgShadow's little home on the web: the games, a live mini Shidoku puzzle, an about section, and the privacy policy and terms the app stores link to.
 
 Plain static files, no build step, no trackers, fonts self-hosted (SIL OFL, see `fonts/`). Hosted on GitHub Pages with the custom domain in `CNAME`.
 
