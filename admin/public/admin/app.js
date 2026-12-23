@@ -177,7 +177,9 @@
     worldGameFilter: "all",
     assetReuseFilter: "all",
     assetKindFilter: "all",
-    showAllCalendar: false,
+    showEarlierPosts: false,
+    openSocialPosts: null,
+    socialAsk: null,
     showRepliedComments: false,
     qaWorkGame: "all",
     qaWorkPriority: "all",
@@ -1847,12 +1849,9 @@
           renderSocials();
         }
       } else if (act.type === "social_post") {
-        const queue = (state.views.socials && (state.views.socials.queue || state.views.socials.calendar)) || [];
-        const idx = queue.findIndex((p) => String(p.id) === String(act.id));
-        if (idx >= 7 && !state.showAllCalendar) {
-          state.showAllCalendar = true;
-          renderSocials();
-        }
+        state.openSocialPosts = (state.openSocialPosts || new Set()).add(String(act.id));
+        state.showEarlierPosts = true;
+        renderSocials();
       } else if (act.type === "cast_stage") {
         openCastModal(act.charId, act.stage || "s1");
       } else if (act.type === "playtest") {
@@ -3103,6 +3102,35 @@
     return `${Math.round(h / 24)}d ago`;
   }
 
+  /* Dated reminders. Days are counted here from today's date, so they stay right between refreshes. */
+  function renderDatesHtml(road) {
+    const rows = (road && road.dates) || [];
+    if (!rows.length) return "";
+    const today = Date.parse(`${new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" })}T00:00:00Z`);
+    const short = (iso) => new Date(`${iso}T17:00:00Z`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "America/New_York" });
+    const row = (d) => {
+      const days = Math.round((Date.parse(`${d.date}T00:00:00Z`) - today) / 86400000);
+      const over = Math.round((Date.parse(`${d.end || d.date}T00:00:00Z`) - today) / 86400000) < 0;
+      const mine = d.who === "you";
+      const left = over ? "Past its day" : days < 0 ? "Now" : days === 0 ? "Today" : days === 1 ? "Tomorrow" : `In ${days} days`;
+      const cls = mine && (over || days <= 1) ? "pill-red" : mine && days <= 7 ? "pill-amber" : over ? "pill-muted" : "pill-blue";
+      const near = mine && (over || days <= 7);
+      return `<div class="list-item date-row${near ? " date-near" : ""}">
+        <div class="pill-row"><span class="pill ${cls}">${left}</span><span class="pill ${mine ? "pill-amber" : "pill-muted"}">${mine ? "You" : "Studio"}</span></div>
+        <div><strong>${esc(short(d.date))}${d.end && d.end !== d.date ? ` to ${esc(short(d.end))}` : ""}${d.time ? ` · ${esc(d.time)}` : ""}</strong> · ${esc(d.title)}</div>
+        ${mine && d.you_do ? `<div class="date-do">${esc(d.you_do)}</div>` : ""}
+        ${d.note ? `<div class="small muted" style="overflow-wrap:anywhere;">${esc(d.note)}</div>` : ""}
+        ${/^https:\/\//.test(d.link || "") ? `<a class="btn btn-sm btn-ghost" href="${esc(d.link)}" target="_blank" rel="noopener">Open</a>` : /^#[a-z]+$/.test(d.link || "") ? `<button type="button" class="btn btn-sm btn-ghost" data-tab="${esc(d.link.slice(1))}">See it on ${esc(d.link[1].toUpperCase() + d.link.slice(2))}</button>` : ""}
+      </div>`;
+    };
+    const mine = rows.filter((d) => d.who === "you");
+    return `<section class="card card-lantern dates-card" aria-label="Dates to remember">
+      <h2 class="card-title">Dates to remember</h2>
+      <div class="small muted" style="margin-bottom:6px;">${mine.length ? `${mine.length} of ${rows.length} need you. Next: ${esc(short(mine[0].date))}, ${esc(String(mine[0].you_do || mine[0].title))}` : "None of these need you."}</div>
+      <div class="list-stack">${rows.map(row).join("")}</div>
+    </section>`;
+  }
+
   function renderRoadToLaunchHtml(road) {
     if (!road || !Array.isArray(road.steps)) return "";
     const sum = road.summary || { you: 0, ai: 0, external: 0 };
@@ -3259,6 +3287,7 @@
         ` : ""}
       </div>
 
+      ${renderDatesHtml((view.road_to_launch || {})[view.active_ship_focus || "t1"])}
       ${renderRoadToLaunchHtml((view.road_to_launch || {})[view.active_ship_focus || "t1"])}
 
       ${renderLivePipelineCardHtml(view.live_pipeline, "studio")}
@@ -4774,37 +4803,105 @@
 
   /* ---- Tab 4: Socials ---- */
 
-  function renderJourneyHtml(j) {
+  /* Every coming post, word for word, so Brandon can read them ahead of time. Nothing here needs a press to go out. */
+  function socialPressAfter(post) {
+    const latest = getLatestCommandFor(post.id, new Set(["REQUEST_CHANGES", "COMMENT", "APPROVE", "APPROVE_GATE"]));
+    if (!latest) return null;
+    const changedAt = [post.updated_at, post.approved_at].filter(Boolean).sort().pop() || "";
+    return !changedAt || toMs(latest.created_at) > toMs(changedAt) ? latest : null;
+  }
+
+  function renderUpcomingPostHtml(r, post, today, isOpen) {
+    const press = socialPressAfter(post);
+    const decision = press && press.payload ? String(press.payload.decision || "") : "";
+    let st = ((r.platforms || [])[0] || {}).state || "held";
+    let onHold = !!r.on_hold;
+    let waits = r.waits_for || [];
+    if (decision === "hold") { st = "held"; onHold = true; waits = ["You put this on hold."]; }
+    else if (decision === "release") { onHold = false; waits = ["Coming off hold. This updates in a minute or two."]; }
+    else if (press && press.type === "REQUEST_CHANGES") { st = "changes"; waits = [`You asked: ${press.payload && press.payload.note ? press.payload.note : "for a change"}`]; }
+    const label = { live: "Live", scheduled: "Goes out by itself", held: onHold ? "On hold" : "Waiting", changes: "Being changed", needs_approval: "Waiting", no_record: "No record", skipped: "Skipped" }[st] || st;
+    const cls = { live: "pill-green", scheduled: "pill-green", held: onHold ? "pill-red" : "pill-amber", changes: "pill-amber" }[st] || "pill-muted";
+    const when = new Date(`${r.date}T17:00:00Z`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "America/New_York" });
+    const [h, m] = String(r.time || "11:00").split(":").map(Number);
+    const time = `${h % 12 || 12}${m ? `:${String(m).padStart(2, "0")}` : ""} ${h < 12 ? "AM" : "PM"} ET`;
+    const text = post.body && post.title && !post.body.includes(post.title) ? `${post.title}\n\n${post.body}` : post.body || post.title || "";
+    const noon = (r.platforms || []).filter((p) => p.poster === "noon task").map((p) => p.platform);
+    const own = (r.platforms || []).filter((p) => p.poster !== "noon task").map((p) => p.platform);
+    const names = (list) => (list.length < 3 ? list.join(" and ") : `${list.slice(0, -1).join(", ")}, and ${list[list.length - 1]}`);
+    const asking = state.socialAsk === post.id;
+    return `<details class="list-item upcoming-post" data-social-post="${esc(post.id)}" ${isOpen ? "open" : ""}>
+      <summary><span class="upcoming-when"><strong>${esc(when)}</strong>${r.date === today ? " · today" : ""} · ${esc(time)}</span>
+        <span class="pill ${cls}">${esc(label)}</span>
+        <span class="upcoming-first small muted">${esc(String(text).split("\n")[0])}</span></summary>
+      ${post.thumb_url ? `<img class="upcoming-pic" src="${esc(post.thumb_url)}" alt="Picture for ${esc(when)}" loading="lazy" />` : `<div class="upcoming-nopic small">No picture yet${post.picture_needed ? `: ${esc(post.picture_needed)}` : ""}</div>`}
+      <div class="upcoming-text">${esc(text)}</div>
+      <div class="small">${own.length ? `<strong>${esc(names(own))}</strong> at ${esc(time)}` : ""}${noon.length ? `<br><strong>${esc(names(noon))}</strong> around noon ET, with the same words and picture. On X, the demo links go in the first reply.` : ""}</div>
+      ${waits.length ? `<div class="small upcoming-waits">${waits.map(esc).join("<br>")}</div>` : ""}
+      ${press ? renderSyncStatusBadge(press.sync_state) : ""}
+      ${st === "live" ? "" : `<div class="btn-row">
+        <button type="button" class="btn btn-sm" data-social-decision="${onHold ? "release" : "hold"}" data-pid="${esc(post.id)}">${onHold ? "Take off hold" : "Hold this post"}</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-social-ask="${esc(post.id)}">${asking ? "Cancel" : "Ask for a change"}</button></div>`}
+      ${asking ? `<div class="upcoming-ask"><textarea rows="3" placeholder="What should change? It won't go out until it's fixed." data-draft-id="social:${esc(post.id)}">${esc(getDraft(`social:${post.id}`))}</textarea>
+        <button type="button" class="btn btn-sm btn-green" data-social-send="${esc(post.id)}">Send</button></div>` : ""}
+    </details>`;
+  }
+
+  function renderUpcomingDevblogsHtml(articles, today) {
+    const rows = (articles || []).filter((a) => a.publish_on && a.publish_on >= today && String(a.status || "").toLowerCase() === "approved")
+      .sort((a, b) => (a.publish_on < b.publish_on ? -1 : 1));
+    if (!rows.length) return "";
+    return `<h3 class="card-title" style="margin-top:12px;">Upcoming devblogs</h3><div class="list-stack">${rows.map((a) => {
+      const slug = sanitizeSlug(a.slug || a.id);
+      const day = new Date(`${a.publish_on}T17:00:00Z`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "America/New_York" });
+      const at = String(a.scheduled_for || "").match(/ (\d{1,2}):(\d{2}) ET$/);
+      const time = at ? ` · ${Number(at[1]) % 12 || 12}:${at[2]} ${Number(at[1]) > 11 ? "PM" : "AM"} ET` : "";
+      return `<div class="list-item"><div><strong>${esc(day)}${esc(time)}</strong> · ${esc(a.title)}</div>
+        <div class="small muted">${esc((a.platforms || []).join(", "))}${a.notes ? ` · ${esc(a.notes)}` : ""}</div>
+        <button type="button" class="btn btn-sm btn-ghost" data-open-devblog="${esc(slug)}" data-devblog-id="${esc(String(a.review_id || a.id || slug))}">Read it</button></div>`;
+    }).join("")}</div>`;
+  }
+
+  function renderJourneyHtml(j, queue, articles) {
     if (!j || j.error) return j && j.error ? `<div class="card"><div class="small muted">${esc(j.error)}</div></div>` : "";
-    const chipClass = { live: "pill-green", scheduled: "pill-blue", held: "pill-muted", needs_approval: "pill-amber", no_record: "pill-muted", skipped: "pill-muted" };
-    const chipText = { live: "Live", scheduled: "Scheduled", held: "Held", needs_approval: "Needs approval", no_record: "No record", skipped: "Skipped" };
+    const chipClass = { live: "pill-green", scheduled: "pill-blue" };
+    const chipText = { live: "Live", scheduled: "Scheduled", held: "Held", needs_approval: "Waiting", changes: "Being changed", no_record: "No record", skipped: "Skipped" };
     const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-    const dayRow = (r) => {
+    const byId = new Map((queue || []).map((p) => [String(p.id), p]));
+    const pastRow = (r) => {
       const d = new Date(`${r.date}T17:00:00Z`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "America/New_York" });
-      const chips = (r.platforms || []).map((p) => `<span class="pill ${chipClass[p.state] || "pill-muted"}" title="${esc(p.poster)} posts this">${esc(p.platform)} · ${esc(chipText[p.state] || p.state)}</span>`).join("");
-      return `<div class="list-item" ${r.date === today ? 'style="border-left:3px solid var(--amber-bright);"' : ""}>
-        <div class="small"><strong>${esc(d)}</strong>${r.date === today ? " · today" : ""} · Day ${esc(r.day)} · ${esc(r.title || "")}</div>
-        <div class="pill-row" style="margin-top:4px;">${chips}</div></div>`;
+      const chips = (r.platforms || []).map((p) => `<span class="pill ${chipClass[p.state] || "pill-muted"}">${esc(p.platform)} · ${esc(chipText[p.state] || p.state)}</span>`).join("");
+      return `<div class="list-item" data-social-post="${esc(r.id)}"><div class="small"><strong>${esc(d)}</strong> · ${esc(r.title || "")}</div>
+        <div class="pill-row" style="margin-top:4px;">${chips}</div>
+        <button type="button" class="btn btn-sm btn-ghost" data-read-social-day="${esc(r.id)}">Read post</button></div>`;
     };
-    const upcoming = (j.plan || []).filter((r) => r.date >= today);
-    const earlier = (j.plan || []).filter((r) => r.date < today);
+    const dropped = (r) => (r.platforms || []).length > 0 && r.platforms.every((p) => p.state === "skipped");
+    const isAhead = (r) => r.date >= today && !dropped(r);
+    const upcoming = (j.plan || []).filter(isAhead);
+    const earlier = (j.plan || []).filter((r) => !isAhead(r));
+    if (!state.openSocialPosts) state.openSocialPosts = new Set(upcoming.slice(0, 3).map((r) => String(r.id)));
     const rw = j.runway || {};
     const rwClass = rw.state === "ok" ? "pill-green" : rw.state === "low" ? "pill-amber" : "pill-red";
-    const rwText = rw.state === "ok" ? "Plan is healthy" : rw.state === "low" ? "Running low: drafts are being prepared" : "Almost out: needs attention";
+    const ready = upcoming.filter((r) => (r.platforms || []).some((p) => p.state === "scheduled")).length;
     const games = (j.eligible_games || []).map((g) => `${esc(g.title)} (${esc(String(g.stage).replace(/_/g, " "))})`).join(", ") || "none yet";
-    const waiting = (j.approval && j.approval.waiting) || [];
-    const skip = (j.approval && j.approval.skip_approval_kinds) || [];
-    return `<section class="card card-lantern journey-card" aria-label="Posting journey">
-      <h2 class="card-title">Posting journey</h2>
-      <div class="pill-row"><span class="pill ${rwClass}" style="white-space:normal;">${esc(rw.days || 0)} days of approved posts · ${rwText}</span>
-        <span class="pill pill-muted">${esc(j.ideas_in_inbox || 0)} ideas waiting</span>
-        <span class="pill ${waiting.length ? "pill-amber" : "pill-muted"}">${waiting.length} posts need your approval</span></div>
-      <div class="small muted" style="margin:6px 0;">Games posting now: ${games}. New posts need your approval${skip.length ? ` except: ${esc(skip.join(", "))}` : ""}. ${esc(j.missed_days_note || "")}</div>
-      <div class="list-stack">${upcoming.map(dayRow).join("") || '<div class="small muted">Nothing scheduled.</div>'}</div>
-      ${earlier.length ? `<details style="margin-top:8px;"><summary class="small">Earlier days (${earlier.length})</summary><div class="list-stack">${earlier.slice().reverse().map(dayRow).join("")}</div></details>` : ""}
-      <div class="small muted" style="margin-top:6px;">Read from ${esc((j.sources || []).join(" and "))} · ${esc(roadAgeText(j.generated_at))}. Bluesky and Threads post at 11 AM ET from the portal; X and Instagram post at noon.</div>
+    return `<section class="card card-lantern journey-card" aria-label="Upcoming posts">
+      <h2 class="card-title">Upcoming posts</h2>
+      <div class="pill-row"><span class="pill ${rwClass}" style="white-space:normal;">${ready} of ${upcoming.length} ready · next gap in ${esc(rw.days || 0)} day${rw.days === 1 ? "" : "s"}</span>
+        <span class="pill pill-muted">${esc(j.ideas_in_inbox || 0)} ideas waiting</span></div>
+      <div class="small muted" style="margin:6px 0;">Posts go out by themselves once their checks pass: demo link, wording rules, picture, and facts. Hold one or ask for a change any time before it posts, and it stays off every account. Games posting now: ${games}. ${esc(j.missed_days_note || "")}</div>
+      <div class="list-stack">${upcoming.map((r) => renderUpcomingPostHtml(r, byId.get(String(r.id)) || { id: r.id, title: r.title }, today, state.openSocialPosts.has(String(r.id)))).join("") || '<div class="small muted">Nothing scheduled.</div>'}</div>
+      ${renderUpcomingDevblogsHtml(articles, today)}
+      ${earlier.length ? `<details style="margin-top:8px;" ${state.showEarlierPosts ? "open" : ""}><summary class="small">Earlier days (${earlier.length})</summary><div class="list-stack">${earlier.slice().reverse().map(pastRow).join("")}</div></details>` : ""}
+      <div class="small muted" style="margin-top:6px;">Read from ${esc((j.sources || []).join(" and "))} · ${esc(roadAgeText(j.generated_at))}.</div>
     </section>`;
   }
+
+  document.addEventListener("toggle", (ev) => {
+    const card = ev.target;
+    if (!card || !card.matches || !card.matches("details.upcoming-post") || !state.openSocialPosts) return;
+    if (card.open) state.openSocialPosts.add(card.dataset.socialPost);
+    else state.openSocialPosts.delete(card.dataset.socialPost);
+  }, true);
 
   function renderSocials() {
     const panel = $("#tab-socials");
@@ -4843,7 +4940,6 @@
     );
 
     const queue = normalizeSocialCalendar(view);
-    const visibleQueue = state.showAllCalendar ? queue : queue.slice(0, 7);
 
     const articles =
       (view.devblog_backlog && view.devblog_backlog.articles) ||
@@ -4851,7 +4947,7 @@
       [];
 
     panel.innerHTML = `
-      ${renderJourneyHtml(view.journey)}
+      ${renderJourneyHtml(view.journey, queue, articles)}
       <div class="section-head">
         <h2>Unreplied Comments (${unreplied.length})</h2>
         <span class="pill ${unreplied.length ? "pill-amber" : "pill-green"}">${unreplied.length ? "Action Needed" : "All Caught Up"}</span>
@@ -4954,45 +5050,6 @@
       </div>
 
       ${renderMarketingLifecyclesCardHtml()}
-
-      <div class="section-head">
-        <h2>30-Day Calendar (${state.showAllCalendar ? queue.length : Math.min(7, queue.length)} of ${queue.length})</h2>
-        <button type="button" class="btn btn-sm btn-ghost" id="toggle-calendar-btn">
-          ${state.showAllCalendar ? "Next 7 Days" : "Show All 30"}
-        </button>
-      </div>
-      <div class="list-stack">
-        ${visibleQueue
-          .map((post) => {
-            const pillCls = post.isLive || post.isApproved ? "pill-green" : post.isNeedsChanges ? "pill-red" : "pill-amber";
-            return `
-              <div class="list-item" data-social-post="${esc(post.id)}">
-                <div class="list-item-row">
-                  <div class="pill-row">
-                    <span class="pill pill-muted">Day ${esc(post.day || post.n || "")}</span>
-                    <span class="pill ${pillCls}">${esc(post.status || "Scheduled")}</span>
-                    ${post.sync_state ? renderSyncStatusBadge(post.sync_state) : ""}
-                  </div>
-                </div>
-                <strong style="font-size:14px;">${esc(post.title)}</strong>
-                <div class="small muted">${esc(post.scheduled_for || "")} · ${esc((post.platforms || []).join(", "))}</div>
-                <div class="btn-row">
-                  ${
-                    post.devlog_body || post.body
-                      ? `<button type="button" class="btn btn-sm" data-read-social-day="${esc(post.id)}">Read Post</button>`
-                      : ""
-                  }
-                  ${
-                    !post.isLive && !post.isApproved
-                      ? `<button type="button" class="btn btn-sm btn-green" data-approve-social-day="${esc(post.id)}">Approve</button>`
-                      : ""
-                  }
-                </div>
-              </div>
-            `;
-          })
-          .join("")}
-      </div>
 
       <div class="section-head">
         <h2>Devblog Library (${articles.length})</h2>
@@ -8053,23 +8110,46 @@
         return;
       }
 
-      if (ev.target.closest("#toggle-calendar-btn")) {
-        state.showAllCalendar = !state.showAllCalendar;
-        renderSocials();
+      const socialDecision = ev.target.closest("[data-social-decision]");
+      if (socialDecision) {
+        const hold = socialDecision.dataset.socialDecision === "hold";
+        submitCommand({
+          type: "COMMENT",
+          target_id: socialDecision.dataset.pid,
+          target_version: "v1",
+          payload: { decision: hold ? "hold" : "release", target_type: "social_post", note: hold ? "Brandon put this on hold." : "" },
+        });
         return;
       }
 
-      const approveSocialDay = ev.target.closest("[data-approve-social-day]");
-      if (approveSocialDay) {
-        const pid = approveSocialDay.dataset.approveSocialDay;
-        if (pid) {
-          submitCommand({
-            type: "APPROVE",
-            target_id: pid,
-            target_version: "v1",
-            payload: { decision: "approved", target_type: "social_post" },
-          });
+      const socialAsk = ev.target.closest("[data-social-ask]");
+      if (socialAsk) {
+        const pid = socialAsk.dataset.socialAsk;
+        state.socialAsk = state.socialAsk === pid ? null : pid;
+        renderSocials();
+        const box = state.socialAsk && $(`[data-draft-id="social:${CSS.escape(pid)}"]`);
+        if (box) box.focus();
+        return;
+      }
+
+      const socialSend = ev.target.closest("[data-social-send]");
+      if (socialSend) {
+        const pid = socialSend.dataset.socialSend;
+        const box = $(`[data-draft-id="social:${CSS.escape(pid)}"]`);
+        const note = String(box ? box.value : getDraft(`social:${pid}`)).trim();
+        if (!note) {
+          showToast("Say what should change first");
+          if (box) box.focus();
+          return;
         }
+        state.socialAsk = null;
+        submitCommand({
+          type: "REQUEST_CHANGES",
+          target_id: pid,
+          target_version: "v1",
+          payload: { note, target_type: "social_post" },
+          clearDraftId: `social:${pid}`,
+        });
         return;
       }
 
