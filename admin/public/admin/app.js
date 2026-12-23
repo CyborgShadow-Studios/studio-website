@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const TABS = ["pulse", "review", "world", "socials", "qa"];
+  const TABS = ["pulse", "review", "world", "canon", "socials", "qa"];
   const TAB_META = {
     pulse: {
       title: "Pulse",
@@ -14,6 +14,10 @@
     world: {
       title: "World",
       subtitle: "Story Sequence, Cast & Creatures & 7-Bucket Bible",
+    },
+    canon: {
+      title: "Lore & Canon",
+      subtitle: "Timelines, Lookup, Your Questions & What Changed",
     },
     socials: {
       title: "Socials",
@@ -1603,6 +1607,14 @@
       }
     }
 
+    const canonCount = window.CanonPage && state.views.canon ? window.CanonPage.waitingCount(state.views.canon, canonApi) : 0;
+    for (const id of ["#nav-canon-badge", "#rail-canon-badge"]) {
+      const el = $(id);
+      if (!el) continue;
+      el.textContent = String(canonCount);
+      el.classList.toggle("hidden", !canonCount);
+    }
+
     const socialsView = state.views.socials;
     const comments = socialsView ? normalizeComments(socialsView) : [];
     const unrepliedCount = comments.filter((c) => !c.replied).length;
@@ -2181,6 +2193,12 @@
       return;
     }
 
+    if (base === "canon") {
+      if (window.CanonPage) window.CanonPage.go({ part: params.get("part"), entry: params.get("entry") });
+      setActiveTab("canon");
+      return;
+    }
+
     if (base === "socials") {
       const devlogSlug = params.get("devlog");
       if (devlogSlug) {
@@ -2221,6 +2239,20 @@
     }
   }
   const navigateActionTarget = navigateToTarget;
+
+  /* The Lore & Canon page lives in canon.js. */
+  const canonApi = {
+    esc,
+    submitCommand,
+    getDraft,
+    setDraft,
+    latestCommand: getLatestCommandFor,
+  };
+
+  function renderCanon() {
+    const panel = $("#tab-canon");
+    if (panel && window.CanonPage) window.CanonPage.render(panel, state.views.canon, canonApi);
+  }
 
   function setActiveTab(tabName) {
     if (!TABS.includes(tabName)) tabName = "pulse";
@@ -2263,6 +2295,7 @@
       if (tabName === "pulse") renderPulse();
       else if (tabName === "review") renderReview();
       else if (tabName === "world") renderWorld();
+      else if (tabName === "canon") renderCanon();
       else if (tabName === "socials") renderSocials();
       else if (tabName === "qa") renderQa();
     } catch (err) {

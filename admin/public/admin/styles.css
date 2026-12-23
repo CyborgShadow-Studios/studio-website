@@ -1166,7 +1166,7 @@ button {
   -webkit-backdrop-filter: blur(14px);
   border-top: 1px solid var(--border);
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   padding: 6px 4px max(8px, env(safe-area-inset-bottom));
 }
 

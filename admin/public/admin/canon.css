@@ -1,0 +1,56 @@
+/* Lore & Canon. Colors come from styles.css. */
+.cn-parts { margin-bottom: 8px; }
+.cn-asof, .cn-count { margin: 0 0 12px; }
+.cn-gap { margin-top: 10px; }
+.cn-search { display: block; margin-bottom: 10px; }
+.cn-search span { display: block; margin-bottom: 4px; }
+.cn-search input { width: 100%; min-height: 46px; padding: 10px 14px; }
+.cn-results { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr)); gap: 8px; margin-bottom: 12px; }
+.cn-result { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 52px; padding: 10px 12px; text-align: left; color: var(--text); background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.cn-result:hover, .cn-result:focus-visible { border-color: var(--border-warm); background: var(--bg-elevated); }
+.cn-result-name { font-weight: 700; font-size: 15px; flex: 1 1 60%; }
+.cn-dots { display: inline-flex; gap: 3px; margin-left: auto; }
+.cn-dot { width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; font-size: 11px; font-style: normal; font-weight: 700; border: 1px solid var(--border); color: var(--text-muted); }
+.cn-dot.cn-here { background: var(--amber-dim); border-color: var(--border-warm); color: var(--amber-bright); }
+.cn-dot.cn-said { background: var(--violet-dim); color: var(--violet); }
+.cn-dot.cn-unknown { border-style: dashed; }
+.cn-entry { margin-top: 10px; }
+.cn-entry h2 { margin: 0 0 8px; font-size: 22px; overflow-wrap: anywhere; }
+.cn-entry p { margin: 10px 0 0; }
+.cn-games { display: grid; grid-template-columns: repeat(auto-fit, minmax(94px, 1fr)); gap: 6px; margin-top: 14px; }
+.cn-game { padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 13px; }
+.cn-game strong, .cn-game span { display: block; }
+.cn-game span { color: var(--text-muted); font-size: 12px; }
+.cn-game.cn-here { background: var(--amber-dim); border-color: var(--border-warm); }
+.cn-game.cn-here span { color: var(--text); }
+.cn-game.cn-said { background: var(--violet-dim); }
+.cn-game.cn-out { background: var(--red-dim); }
+.cn-game.cn-unknown { border-style: dashed; }
+.cn-block { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
+.cn-block h3, .cn-q h3 { margin: 0 0 8px; font-size: 16px; }
+.cn-list, .cn-steps { margin: 0; padding-left: 18px; }
+.cn-list li, .cn-steps li { margin: 5px 0; overflow-wrap: anywhere; }
+.cn-rows { margin: 8px 0 0; }
+.cn-rows > div { display: grid; grid-template-columns: minmax(96px, 26%) 1fr; gap: 4px 12px; padding: 5px 0; }
+.cn-rows > div + div { border-top: 1px solid rgba(255, 255, 255, 0.05); }
+.cn-rows dt { color: var(--text-muted); font-size: 13px; overflow-wrap: anywhere; }
+.cn-rows dd { margin: 0; overflow-wrap: anywhere; }
+.cn-nested .cn-nested > div { grid-template-columns: 1fr; gap: 0; }
+.cn-eras { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 8px; }
+.cn-era { padding: 10px 12px; margin-bottom: 8px; background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.cn-eras .cn-era { margin-bottom: 0; }
+.cn-link { display: inline; padding: 6px 0; margin: -6px 0; border: 0; background: none; color: var(--amber); font: inherit; text-align: left; text-decoration: underline; text-decoration-color: var(--border-warm); text-underline-offset: 3px; }
+.cn-ask { display: block; width: 100%; min-height: 44px; margin-top: 12px; padding: 10px 12px; text-align: left; color: var(--amber-bright); background: var(--amber-dim); border: 1px solid var(--border-warm); border-radius: var(--radius-sm); font-weight: 650; }
+.cn-more > summary { cursor: pointer; min-height: 44px; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.cn-more { margin-top: 12px; }
+.cn-q textarea { width: 100%; margin-top: 12px; min-height: 56px; }
+.cn-q p { margin: 0 0 8px; }
+.cn-answers { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; }
+.cn-answers .btn { flex-direction: column; align-items: flex-start; gap: 2px; height: auto; min-height: 56px; padding: 10px 12px; white-space: normal; text-align: left; }
+.cn-answers .btn .small { font-weight: 400; }
+.cn-change { padding: 10px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.cn-was { color: var(--text-muted); text-decoration: line-through; }
+@media (max-width: 480px) {
+  .cn-parts { display: grid; grid-template-columns: 1fr 1fr; }
+  .cn-parts .filter-pill { justify-content: center; text-align: center; }
+}

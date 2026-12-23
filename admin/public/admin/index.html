@@ -12,7 +12,9 @@
   <meta name="referrer" content="no-referrer" />
   <link rel="manifest" href="/admin/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f1117'/%3E%3Cpath d='M24 14h16M27 14v5h10v-5M20 27a12 12 0 0 1 24 0v16a4 4 0 0 1-4 4H24a4 4 0 0 1-4-4V27z' fill='none' stroke='%23e5a93c' stroke-width='3'/%3E%3Ccircle cx='32' cy='34' r='4.5' fill='%23e5a93c'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/admin/styles.css?v=35" />
+  <link rel="stylesheet" href="/admin/styles.css?v=36" />
+  <link rel="stylesheet" href="/admin/canon.css?v=1" />
+  <link rel="stylesheet" href="/admin/canon-timelines.css?v=1" />
 </head>
 <body>
   <div class="app-shell">
@@ -51,6 +53,13 @@
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
             </span>
             <span class="nav-label">World</span>
+          </button>
+          <button type="button" class="rail-btn" data-tab="canon">
+            <span class="nav-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 0 1 2-2h13v15H6a2 2 0 0 0-2 2z"/><path d="M4 20a2 2 0 0 0 2 2h13v-4M9 7h6M9 11h4"/></svg>
+            </span>
+            <span class="nav-label">Lore &amp; Canon</span>
+            <span class="nav-badge hidden" id="rail-canon-badge">0</span>
           </button>
           <button type="button" class="rail-btn" data-tab="socials">
             <span class="nav-icon" aria-hidden="true">
@@ -119,6 +128,7 @@
         <section id="tab-pulse" class="tab-panel active" aria-label="Pulse"></section>
         <section id="tab-review" class="tab-panel" aria-label="Review"></section>
         <section id="tab-world" class="tab-panel" aria-label="World"></section>
+        <section id="tab-canon" class="tab-panel" aria-label="Lore and Canon"></section>
         <section id="tab-socials" class="tab-panel" aria-label="Socials"></section>
         <section id="tab-qa" class="tab-panel" aria-label="QA"></section>
       </main>
@@ -145,6 +155,13 @@
         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
       </span>
       <span class="bnav-label">World</span>
+    </button>
+    <button type="button" class="bnav-btn" data-tab="canon">
+      <span class="bnav-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 0 1 2-2h13v15H6a2 2 0 0 0-2 2z"/><path d="M4 20a2 2 0 0 0 2 2h13v-4M9 7h6M9 11h4"/></svg>
+      </span>
+      <span class="bnav-label">Lore</span>
+      <span class="bnav-badge hidden" id="nav-canon-badge">0</span>
     </button>
     <button type="button" class="bnav-btn" data-tab="socials">
       <span class="bnav-icon" aria-hidden="true">
@@ -304,6 +321,8 @@
   </div>
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
-  <script src="/admin/app.js?v=40"></script>
+  <script src="/admin/canon-timelines.js?v=1"></script>
+  <script src="/admin/canon.js?v=1"></script>
+  <script src="/admin/app.js?v=41"></script>
 </body>
 </html>

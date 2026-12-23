@@ -15,7 +15,7 @@ const SESSION_DAYS = 7;
 const DATA_CACHE_MS = 20_000;
 const VIEW_CACHE_SECONDS = 60;
 const THUMBS_CACHE_CONTROL = "private, max-age=604800, immutable";
-const VIEW_NAMES = ["pulse", "pulse_studio", "registry", "review", "world", "socials", "qa", "entity_index"];
+const VIEW_NAMES = ["pulse", "pulse_studio", "registry", "review", "world", "canon", "socials", "qa", "entity_index"];
 const VIEW_ALLOWLIST = new Set(VIEW_NAMES);
 const DEVLOG_SLUG_RE = /^[a-z0-9_-]+$/;
 const PRD_SLUG_RE = /^[a-z0-9_-]+$/;
@@ -44,6 +44,7 @@ const COMMAND_TYPES = new Set([
   "CREATE_WORK_ITEM",
   "pin_comment",
   "DEFER",
+  "ANSWER_CANON",
 ]);
 const COMMANDS_LOCAL_MESSAGE =
   "Saved on device. Grant Contents: Read & Write on DATA_TOKEN to sync directly to GitHub.";
@@ -1181,6 +1182,16 @@ async function handlePostCommand(env, request, url, session) {
           { status: 400 }
         )
       );
+    }
+  }
+  if (type === "ANSWER_CANON") {
+    // Canon changes only on Brandon's word, so the second account that can open the portal can read these but not answer them.
+    if (String(session?.uid) !== PRIMARY_DIRECTOR_ID) {
+      return secure(Response.json({ ok: false, error: "Only Brandon can answer canon questions" }, { status: 403 }));
+    }
+    const p = body.payload;
+    if (!p || typeof p !== "object" || Array.isArray(p) || !["yes", "no"].includes(p.choice) || (p.note !== undefined && (typeof p.note !== "string" || p.note.length > 4000))) {
+      return secure(Response.json({ ok: false, error: "ANSWER_CANON requires payload { choice: yes|no, optional note }" }, { status: 400 }));
     }
   }
   if (type === "DEFER") {

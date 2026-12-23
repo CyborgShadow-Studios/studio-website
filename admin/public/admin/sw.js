@@ -4,15 +4,19 @@
  * - Pass-through for POST/commands and auth routes
  */
 
-const SHELL_CACHE = "cs-dir-shell-v30";
-const THUMBS_CACHE = "cs-dir-thumbs-v30";
-const VIEWS_CACHE = "cs-dir-views-v30";
+const SHELL_CACHE = "cs-dir-shell-v31";
+const THUMBS_CACHE = "cs-dir-thumbs-v31";
+const VIEWS_CACHE = "cs-dir-views-v31";
 
 const SHELL_URLS = [
   "/admin/",
   "/admin/index.html",
   "/admin/styles.css",
   "/admin/app.js",
+  "/admin/canon.js",
+  "/admin/canon.css",
+  "/admin/canon-timelines.js",
+  "/admin/canon-timelines.css",
   "/admin/manifest.json",
 ];
 
@@ -52,6 +56,7 @@ function isShellAsset(pathname) {
     pathname === "/admin/index.html" ||
     pathname === "/admin/styles.css" ||
     pathname === "/admin/app.js" ||
+    pathname.startsWith("/admin/canon") ||
     pathname === "/admin/manifest.json"
   );
 }
