@@ -75,6 +75,7 @@ section{padding:64px 0}
 .story .wrap{display:grid;grid-template-columns:1fr 1.05fr;gap:40px;align-items:center}
 .story p{font-size:19px;color:var(--text)}
 .story figure{margin:0}
+.story.solo .wrap{grid-template-columns:1fr;max-width:760px}
 .shot{border-radius:12px;overflow:hidden;border:3px solid #1c0f07;box-shadow:0 0 0 3px #7a5030,0 14px 28px rgba(0,0,0,.55)}
 figcaption{margin-top:10px;font-size:15px;font-weight:700;color:var(--dim)}
 
