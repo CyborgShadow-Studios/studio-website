@@ -1,0 +1,12 @@
+.git
+.github
+.assetsignore
+.gitignore
+.nojekyll
+.wrangler
+host
+node_modules
+CLAUDE.md
+README.md
+CNAME
+.gitattributes
