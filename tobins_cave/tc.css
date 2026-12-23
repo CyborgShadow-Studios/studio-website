@@ -18,6 +18,7 @@ a{color:var(--gold2)}
 img,video{display:block;max-width:100%;height:auto}
 h1,h2,h3{margin:0;font-weight:400}
 h2{font:400 clamp(30px,5vw,46px)/1.1 Rye,serif;color:var(--gold);text-shadow:0 3px 0 #4a2a0e,0 0 24px rgba(255,170,60,.25);margin-bottom:.4em}
+h2.next{margin-top:.9em}
 h3{font:400 26px/1.15 "Lilita One",sans-serif;color:var(--gold2);letter-spacing:.01em}
 p{margin:.55em 0}
 .wrap{max-width:1120px;margin:0 auto;padding:0 20px}
@@ -74,6 +75,7 @@ section{padding:64px 0}
 .story .wrap{display:grid;grid-template-columns:1fr 1.05fr;gap:40px;align-items:center}
 .story p{font-size:19px;color:var(--text)}
 .story figure{margin:0}
+.story.solo .wrap{grid-template-columns:1fr;max-width:760px}
 .shot{border-radius:12px;overflow:hidden;border:3px solid #1c0f07;box-shadow:0 0 0 3px #7a5030,0 14px 28px rgba(0,0,0,.55)}
 figcaption{margin-top:10px;font-size:15px;font-weight:700;color:var(--dim)}
 
@@ -148,3 +150,7 @@ footer a{color:var(--text);font-weight:800}
 .featlist li::marker{color:var(--gold)}
 .feat h3{min-height:3.45em;display:flex;align-items:center;justify-content:center}
 @media (max-width:900px){.feat h3{min-height:0}}
+
+/* The trailer picture has words in the middle, so the play button sits in the open space above them. */
+#trailer .yt-play{left:67.6%;top:36%}
+@media (max-width:560px){#trailer .yt-play{transform:scale(.5)}#trailer .yt:hover .yt-play,#trailer .yt:focus-visible .yt-play{transform:scale(.55)}}
