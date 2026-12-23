@@ -4528,6 +4528,38 @@
 
   /* ---- Tab 4: Socials ---- */
 
+  function renderJourneyHtml(j) {
+    if (!j || j.error) return j && j.error ? `<div class="card"><div class="small muted">${esc(j.error)}</div></div>` : "";
+    const chipClass = { live: "pill-green", scheduled: "pill-blue", held: "pill-muted", needs_approval: "pill-amber", no_record: "pill-muted", skipped: "pill-muted" };
+    const chipText = { live: "Live", scheduled: "Scheduled", held: "Held", needs_approval: "Needs approval", no_record: "No record", skipped: "Skipped" };
+    const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+    const dayRow = (r) => {
+      const d = new Date(`${r.date}T17:00:00Z`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "America/New_York" });
+      const chips = (r.platforms || []).map((p) => `<span class="pill ${chipClass[p.state] || "pill-muted"}" title="${esc(p.poster)} posts this">${esc(p.platform)} · ${esc(chipText[p.state] || p.state)}</span>`).join("");
+      return `<div class="list-item" ${r.date === today ? 'style="border-left:3px solid var(--amber-bright);"' : ""}>
+        <div class="small"><strong>${esc(d)}</strong>${r.date === today ? " · today" : ""} · Day ${esc(r.day)} · ${esc(r.title || "")}</div>
+        <div class="pill-row" style="margin-top:4px;">${chips}</div></div>`;
+    };
+    const upcoming = (j.plan || []).filter((r) => r.date >= today);
+    const earlier = (j.plan || []).filter((r) => r.date < today);
+    const rw = j.runway || {};
+    const rwClass = rw.state === "ok" ? "pill-green" : rw.state === "low" ? "pill-amber" : "pill-red";
+    const rwText = rw.state === "ok" ? "Plan is healthy" : rw.state === "low" ? "Running low: drafts are being prepared" : "Almost out: needs attention";
+    const games = (j.eligible_games || []).map((g) => `${esc(g.title)} (${esc(String(g.stage).replace(/_/g, " "))})`).join(", ") || "none yet";
+    const waiting = (j.approval && j.approval.waiting) || [];
+    const skip = (j.approval && j.approval.skip_approval_kinds) || [];
+    return `<section class="card card-lantern journey-card" aria-label="Posting journey">
+      <h2 class="card-title">Posting journey</h2>
+      <div class="pill-row"><span class="pill ${rwClass}" style="white-space:normal;">${esc(rw.days || 0)} days of approved posts · ${rwText}</span>
+        <span class="pill pill-muted">${esc(j.ideas_in_inbox || 0)} ideas waiting</span>
+        <span class="pill ${waiting.length ? "pill-amber" : "pill-muted"}">${waiting.length} posts need your approval</span></div>
+      <div class="small muted" style="margin:6px 0;">Games posting now: ${games}. New posts need your approval${skip.length ? ` except: ${esc(skip.join(", "))}` : ""}. ${esc(j.missed_days_note || "")}</div>
+      <div class="list-stack">${upcoming.map(dayRow).join("") || '<div class="small muted">Nothing scheduled.</div>'}</div>
+      ${earlier.length ? `<details style="margin-top:8px;"><summary class="small">Earlier days (${earlier.length})</summary><div class="list-stack">${earlier.slice().reverse().map(dayRow).join("")}</div></details>` : ""}
+      <div class="small muted" style="margin-top:6px;">Read from ${esc((j.sources || []).join(" and "))} · ${esc(roadAgeText(j.generated_at))}. Bluesky and Threads post at 11 AM ET from the portal; X and Instagram post at noon.</div>
+    </section>`;
+  }
+
   function renderSocials() {
     const panel = $("#tab-socials");
     if (!panel) return;
@@ -4573,6 +4605,7 @@
       [];
 
     panel.innerHTML = `
+      ${renderJourneyHtml(view.journey)}
       <div class="section-head">
         <h2>Unreplied Comments (${unreplied.length})</h2>
         <span class="pill ${unreplied.length ? "pill-amber" : "pill-green"}">${unreplied.length ? "Action Needed" : "All Caught Up"}</span>
