@@ -73,16 +73,16 @@ def _parse_hero(html: str) -> HeroLinkParser:
     return parser
 
 
-def test_hero_has_wishlist_and_demo_buttons():
+def test_hero_has_store_and_demo_buttons():
     html = PAGE_PATH.read_text(encoding="utf-8")
     parsed = _parse_hero(html)
 
-    wishlist = [a for a in parsed.hero_links if a["text"] == "Wishlist on Steam"]
+    store = [a for a in parsed.hero_links if a["text"] == "Get it on Steam"]
     demo = [a for a in parsed.hero_links if a["text"] == "Play the free demo"]
 
-    assert len(wishlist) == 1
-    assert wishlist[0]["href"] == STEAM_STORE_URL
-    assert wishlist[0]["classes"] == ["btn"]
+    assert len(store) == 1
+    assert store[0]["href"] == STEAM_STORE_URL
+    assert store[0]["classes"] == ["btn"]
 
     assert len(demo) == 1
     assert demo[0]["href"] == STEAM_DEMO_URL
@@ -96,7 +96,7 @@ def test_hero_surfaces_launch_facts():
     hero_text = _norm(" ".join(parsed.hero_text_parts)).lower()
 
     for expected in (
-        "january 7, 2027",
+        "out now",
         "$8.88",
         "free 150m demo",
         "demo save carries over",
